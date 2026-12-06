@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.5.1] - 2026-12-06
+
+### Fixed
+
+- Every plugin log row carries the plugin's version: level rows put `version` right after `plugin`, domain JSON logs right after `ts`, and `unknown` stands in when the version cannot be known.
+
 ## [0.5.0] - 2026-11-01
 
 ### Added

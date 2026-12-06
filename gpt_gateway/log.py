@@ -8,7 +8,7 @@ import os
 import sys
 import threading
 
-from . import clock, env
+from . import __version__, clock, env
 from .plugin_log import PluginLog
 
 PLUGIN = "gpt-gateway"
@@ -49,7 +49,7 @@ class Log:
         except env.EnvError as error:
             directory, self.unusable = None, error
         self.said_unusable = False
-        self.levels = PluginLog(PLUGIN, directory, now_ms=lambda: round(clock.now() * 1000))
+        self.levels = PluginLog(PLUGIN, __version__, directory, now_ms=lambda: round(clock.now() * 1000))
 
     def write(self, line):
         if self.path is None:
@@ -61,7 +61,7 @@ class Log:
                 os.makedirs(os.path.dirname(self.path), mode=0o700, exist_ok=True)
                 with open(self.path, "a", encoding="utf-8", errors="backslashreplace",
                           opener=lambda path, flags: os.open(path, flags, 0o600)) as f:
-                    f.write(clock.stamp("%Y-%m-%d %H:%M:%S ") + line + "\n")
+                    f.write(clock.stamp("%Y-%m-%d %H:%M:%S ") + "v" + __version__ + " " + line + "\n")
                 self.failing = False
             except OSError as e:
                 if not self.failing:

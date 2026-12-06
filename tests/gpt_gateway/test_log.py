@@ -4,12 +4,16 @@ import contextlib
 import io
 import os
 import json
+import re
 import unittest
 from unittest.mock import patch
 
-from gpt_gateway import env, log as logmod
+from gpt_gateway import __version__, env, log as logmod
 from gpt_gateway.log import Log
 from tests import jail
+
+with open(os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "VERSION")) as _file:
+    REPO_VERSION = _file.read().strip()
 
 
 class LogTest(unittest.TestCase):
@@ -33,7 +37,7 @@ class LogTest(unittest.TestCase):
                 with self.subTest(level=level):
                     log.record(level, "forced-event", "one sentence", "gpt_gateway/log.py#record", {"count": 2})
                     self.assertEqual(self.rows(directory, filename), [{
-                        "ts": "2026-10-14T15:20:31.123Z", "plugin": "gpt-gateway", "level": level,
+                        "ts": "2026-10-14T15:20:31.123Z", "plugin": "gpt-gateway", "version": REPO_VERSION, "level": level,
                         "event": "forced-event", "msg": "one sentence", "where": "gpt_gateway/log.py#record",
                         "detail": {"count": 2}}])
                     self.assertEqual(os.stat(os.path.join(directory, filename)).st_mode & 0o777, 0o600)
@@ -77,7 +81,11 @@ class LogTest(unittest.TestCase):
         path = os.path.join(jail.scratch(self), "gw.log")
         Log(path).write("hello")
         with open(path) as f:
-            self.assertRegex(f.read(), r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d hello\n$")
+            self.assertRegex(f.read(), r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d v" + re.escape(REPO_VERSION) + r" hello\n$")
+
+    def test_the_version_every_row_names_is_the_repository_version(self):
+        self.assertRegex(REPO_VERSION, r"^\d+\.\d+\.\d+(-dev\.\d+)?$")
+        self.assertEqual(__version__, REPO_VERSION)
 
     def test_rotates_past_the_limit(self):
         path = os.path.join(jail.scratch(self), "gw.log")
