@@ -33,7 +33,7 @@ class LoginTest(unittest.TestCase):
     def browser_callback(self, url, state_ok=True):
         self.authorize = parse_qs(urlsplit(url).query)
         callback = urlsplit(self.authorize["redirect_uri"][0])
-        conn = HTTPConnection("127.0.0.1", callback.port, timeout=5)
+        conn = HTTPConnection("127.0.0.1", callback.port)
         state = self.authorize["state"][0] if state_ok else "wrong"
         conn.request("GET", "/auth/callback?" + urlencode({"state": state, "code": "invented-code"}))
         reply = conn.getresponse()
@@ -93,7 +93,7 @@ class LoginTest(unittest.TestCase):
         def browser(url):
             authorize = parse_qs(urlsplit(url).query)
             callback = urlsplit(authorize["redirect_uri"][0])
-            conn = HTTPConnection("127.0.0.1", callback.port, timeout=5)
+            conn = HTTPConnection("127.0.0.1", callback.port)
             try:
                 conn.request("GET", "/auth/callback?" + urlencode({
                     "state": authorize["state"][0], "error": "access_denied"}))
@@ -193,7 +193,7 @@ class LoginTest(unittest.TestCase):
         def browser(url):
             self.authorize = parse_qs(urlsplit(url).query)
             destination = urlsplit(self.authorize["redirect_uri"][0])
-            conn = HTTPConnection("127.0.0.1", destination.port, timeout=2)
+            conn = HTTPConnection("127.0.0.1", destination.port)
             conn.request("GET", "/auth/callback?" + urlencode({"state": "\u2603", "code": "invented"}))
             try:
                 response = conn.getresponse()

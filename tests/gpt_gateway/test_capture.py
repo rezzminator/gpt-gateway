@@ -38,7 +38,7 @@ class CaptureTest(unittest.TestCase):
         rt, port = fakes.start_gateway(self, self.up, settings={"capture_dir": self.cap, "middleware": [{"module": "edit"}]},
                                        middleware={"edit": EDIT})
         body = json.dumps({"model": "m", "stream": True, "messages": []}).encode()
-        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        conn = http.client.HTTPConnection("127.0.0.1", port)
         conn.request("POST", "/v1/messages?beta=true", body=body, headers={"authorization": "Bearer secret-token"})
         streamed = conn.getresponse().read()
         conn.request("GET", "/v1/models")

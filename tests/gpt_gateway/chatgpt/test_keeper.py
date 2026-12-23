@@ -1,7 +1,6 @@
 """The keeper: idle pooled sockets are answered and pinged, a socket it finds dead leaves the pool before the next request,
 and it never reads a socket a request holds. Real gateway exchanges against a fake backend that ends idle sockets two ways."""
 import threading
-import time
 import unittest
 from unittest.mock import patch
 
@@ -11,7 +10,6 @@ from tests import fakes, jail
 from tests.gpt_gateway.chatgpt import test_route as route_tests
 from tests.gpt_gateway.chatgpt import test_websocket as ws_tests
 
-WAIT = 5.0  # bound on every wait for the keeper's tick
 
 
 class FakeSocket:
@@ -32,7 +30,7 @@ class FakeSocket:
             self.pinged.append(ping)
         self.entered.set()
         if self.hold is not None:
-            self.hold.wait(WAIT)
+            self.hold.wait()
         with self.guard:
             self.running -= 1
         return self.answer
@@ -77,15 +75,15 @@ class KeeperUnitTest(unittest.TestCase):
         kept = self.pooled(ws)
         tending = threading.Thread(target=self.sockets.keeper.tend, args=(kept,))
         tending.start()
-        self.assertTrue(ws.entered.wait(WAIT), "the keeper never read the socket")
+        self.assertTrue(ws.entered.wait(), "the keeper never read the socket")
         got = []
         taking = threading.Thread(target=lambda: got.append(self.sockets.checkout(key)))
         taking.start()
         taking.join(0.3)
         self.assertTrue(taking.is_alive(), "the checkout read the socket the keeper was reading")
         hold.set()
-        tending.join(WAIT)
-        taking.join(WAIT)
+        tending.join()
+        taking.join()
         self.assertEqual((ws.overlap, got == [kept], ws.calls), (1, True, 2))
 
     def test_a_socket_the_keeper_finds_dead_leaves_the_pool_once_with_its_finding(self):
@@ -101,15 +99,15 @@ class KeeperUnitTest(unittest.TestCase):
         kept = self.pooled(ws)
         tending = threading.Thread(target=self.sockets.keeper.tend, args=(kept,))
         tending.start()
-        self.assertTrue(ws.entered.wait(WAIT), "the keeper never read the socket")
+        self.assertTrue(ws.entered.wait(), "the keeper never read the socket")
         with self.sockets.lock:  # as pause, a lane's spare or the pool-full trim take it
             del self.sockets.idle[kept]
         closing = threading.Thread(target=self.sockets.close, args=(kept, "paused"))
         closing.start()
         closing.join(0.3)
         hold.set()
-        tending.join(WAIT)
-        closing.join(WAIT)
+        tending.join()
+        closing.join()
         self.assertEqual((ws.closed, self.closes()), (["close"], ["paused"]))
 
     def test_a_keeper_thread_that_cannot_start_is_one_event_and_the_next_checkin_tries_again(self):
@@ -138,10 +136,10 @@ class KeeperUnitTest(unittest.TestCase):
         self.assertEqual(ws.pinged, [False, True, False])
 
     def test_a_failure_in_the_keeper_is_one_event_and_the_thread_goes_on(self):
-        with patch.object(keeper, "TICK_SECONDS", 0.02), patch.object(keeper.Keeper, "tend", side_effect=RuntimeError("boom")):
+        with patch.object(keeper, "TICK_SECONDS", 0.02), \
+                patch.object(keeper.Keeper, "tend", side_effect=RuntimeError("boom")) as tend:
             self.pooled(FakeSocket())
-            self.assertTrue(jail.wait_for(lambda: any(kind == "keeper_failed" for kind, _ in self.events), WAIT))
-            time.sleep(0.1)
+            self.assertTrue(jail.wait_for(lambda: tend.call_count >= 3))  # later ticks add no second event
         failed = [f for kind, f in self.events if kind == "keeper_failed"]
         self.assertEqual(len(failed), 1)
         self.assertIn("boom", failed[0]["error"])
@@ -149,7 +147,7 @@ class KeeperUnitTest(unittest.TestCase):
 
 
 class KeeperRouteTest(unittest.TestCase):
-    """The fake backend ends an idle socket (a) when its pings go unanswered or (b) on a hard timer, pings or none."""
+    """The fake backend pings an idle socket, or ends it when the test says so, pings or none."""
     jwt = route_tests.RouteTest.jwt
     gateway = route_tests.RouteTest.gateway
     send = route_tests.RouteTest.send
@@ -167,23 +165,25 @@ class KeeperRouteTest(unittest.TestCase):
             self.addCleanup(patcher.stop)
 
     def closes_before_the_next_request(self, rt):
-        jail.wait_for(lambda: fakes.events(rt, "websocket_close", settle=0), WAIT)
+        jail.wait_for(lambda: fakes.events(rt, "websocket_close", wait=False))
         return self.close_reasons(rt)
 
     def test_a_server_that_ends_unanswered_sockets_does_not_end_the_idle_one(self):
-        self.fake.idle = [dict(ping=0.15, miss=0.6)]
+        self.fake.idle = [dict(ping=0.05)]
         rt, port = self.gateway()
         self.assertEqual(self.send(port)[0].status, 200)
-        time.sleep(1.5)  # two and a half times the silence the server tolerates
+        self.assertTrue(jail.wait_for(lambda: len(self.fake.pongs) >= 10))  # the keeper answers the idle socket's pings
         self.assertEqual(self.send(port)[0].status, 200)
         self.assertEqual(len(self.fake.upgrades), 1)
         self.assertEqual(self.close_reasons(rt), [])
         self.assertEqual(self.endings(rt), [(0, 0, "ws", ws_tests.FULL), (1, 0, "ws", ws_tests.FULL)])
 
     def test_a_socket_the_server_ended_on_a_timer_is_found_and_replaced_before_the_next_request(self):
-        self.fake.idle = [dict(hard=0.4)]
+        end = fakes.Hold(self)
+        self.fake.idle = [dict(hard=end)]
         rt, port = self.gateway()
         self.assertEqual(self.send(port)[0].status, 200)
+        end.release.set()
         reasons = self.closes_before_the_next_request(rt)
         self.assertEqual(reasons, ["keeper-closed"])
         self.assertEqual(self.send(port)[0].status, 200)
@@ -195,7 +195,7 @@ class KeeperRouteTest(unittest.TestCase):
         rt, port = self.gateway()
         with patch.object(keeper.Keeper, "tend", side_effect=RuntimeError("boom")):
             self.assertEqual(self.send(port)[0].status, 200)
-            self.assertTrue(jail.wait_for(lambda: fakes.events(rt, "keeper_failed", settle=0), WAIT))
+            self.assertTrue(jail.wait_for(lambda: fakes.events(rt, "keeper_failed", wait=False)))
             self.assertEqual(self.send(port)[0].status, 200)
         self.assertEqual((len(self.fake.upgrades), self.close_reasons(rt)), (1, []))
         self.assertEqual([r["reused"] for r in fakes.gpt_rows(rt)], [0, 1])

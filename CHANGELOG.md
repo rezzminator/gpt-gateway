@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- The gate pins shellcheck 0.12.0, and CI runs current GitHub Actions.
+
+### Fixed
+
+- A slow or busy machine no longer fails a test: tests wait on a named condition or a process exit, and lift the gateway's limits (the database wait is now one named value) through one seam. Shipped limits are unchanged.
+
 ## [0.5.1] - 2026-12-06
 
 ### Fixed

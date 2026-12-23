@@ -7,7 +7,6 @@ import re
 import subprocess
 import tarfile
 import threading
-import time
 import unittest
 import urllib.request
 
@@ -38,7 +37,7 @@ class PlatformTest(unittest.TestCase):
             blocks = re.findall(r'```sh\n(.*?)\n```', source.read(), re.S)
         result = subprocess.run(['/bin/sh', '-c', blocks[-1]], cwd=host.src,
                                 env=dict(host.environment(), gateway_backup=backup),
-                                capture_output=True, text=True, timeout=40)
+                                capture_output=True, text=True)
         return host, result
 
     def test_runbook_rollback_keeps_later_shared_settings_edits(self):
@@ -147,7 +146,7 @@ class PlatformTest(unittest.TestCase):
 
     def health_pid(self, host):
         try:
-            with urllib.request.urlopen(self.url(host) + '/__gateway/health', timeout=1) as result:
+            with urllib.request.urlopen(self.url(host) + '/__gateway/health') as result:
                 return int(result.read().split(b'pid=')[1].split()[0])
         except (OSError, ValueError):
             return None
@@ -224,13 +223,14 @@ class PlatformTest(unittest.TestCase):
 
     def test_hup_through_systemctl_keeps_an_in_flight_stream(self):
         host = Host(self, platform='Linux')
-        host.env['GPT_GATEWAY_UPSTREAM'] = fakes.start_upstream(self, fakes.SlowUpstream)
+        handler, hold = fakes.holding(fakes.SlowUpstream, self)
+        host.env['GPT_GATEWAY_UPSTREAM'] = fakes.start_upstream(self, handler)
         code, out = host.install()
         self.assertEqual(code, 0, out)
         before = self.health_pid(host)
         got = []
         def stream():
-            connection = http.client.HTTPConnection('127.0.0.1', host.port, timeout=20)
+            connection = http.client.HTTPConnection('127.0.0.1', host.port)
             try:
                 connection.request('POST', '/v1/messages', body=b'{"model":"m","messages":[]}')
                 got.append(connection.getresponse().read())
@@ -240,11 +240,12 @@ class PlatformTest(unittest.TestCase):
                 connection.close()
         thread = threading.Thread(target=stream)
         thread.start()
-        time.sleep(0.3)
+        hold.entered.wait()
         code, out = host.ctl('restart')
         self.assertEqual(code, 0, out)
         self.assertTrue(jail.wait_for(lambda: self.health_pid(host) not in (None, before)), out)
-        thread.join(20)
+        hold.release.set()
+        thread.join()
         self.assertIn(b'message_stop', got[0])
         self.assertEqual(host.read_claude()['env']['ANTHROPIC_BASE_URL'], self.link(host))
 

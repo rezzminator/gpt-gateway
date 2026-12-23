@@ -23,7 +23,8 @@ def opened(test, path, **kw):
     lines = []
     store = db.Db(path, lines.append, **kw)
     store.start()
-    test.addCleanup(store.close)
+    # a test may close it itself: a second close would wait for a writer that is gone
+    test.addCleanup(lambda: store.thread.is_alive() and store.close())
     return store, lines
 
 
@@ -181,26 +182,22 @@ class QueueTest(unittest.TestCase):
     def test_full_queue_drops_counts_and_logs_once(self):
         lines = []
         store = db.Db(self.path, lines.append, queue_size=2)  # no writer: the queue only fills
-        began = time.monotonic()
-        for n in range(5):
+        for n in range(5):  # nothing drains the queue: a call that waited for room would never return
             store.event("lane_wait", lane="l%d" % n)
-        self.assertLess(time.monotonic() - began, 0.5)
         self.assertEqual(store.drops, 3)
         self.assertEqual(len(lines), 1)
         self.assertIn("db queue full at 2 rows", lines[0])
         self.assertIn("db_drops=3", store.health())
 
     def test_a_stalled_writer_never_blocks_a_caller(self):
-        gate = threading.Event()
+        gate, inside = threading.Event(), threading.Event()
         self.addCleanup(gate.set)
         store, lines = opened(self, self.path, queue_size=10)
-        with mock.patch.object(store, "_write", side_effect=lambda conn, items: gate.wait() and None):
+        with mock.patch.object(store, "_write", side_effect=lambda conn, items: inside.set() or gate.wait() and None):
             store.event("start")
-            time.sleep(0.2)  # the writer now waits inside its write
-            began = time.monotonic()
-            for _ in range(100):
+            self.assertTrue(inside.wait(), "the writer never reached its write")
+            for _ in range(100):  # the gate is shut: a call that waited for the writer would never return
                 store.event("lane_wait")
-            self.assertLess(time.monotonic() - began, 0.5)
             self.assertEqual(store.drops, 90)
             gate.set()
 
@@ -368,7 +365,7 @@ class RetentionTest(unittest.TestCase):
             self.assertTrue(store.flush())
             self.assertEqual(self.kept(), (["/5"], ['{"days": 5}']))
             days[0] = 4
-            jail.wait_for(lambda: self.kept() == ([], []), timeout=5)
+            jail.wait_for(lambda: self.kept() == ([], []))
         self.assertEqual(self.kept(), ([], []))
 
 
@@ -478,17 +475,17 @@ class LoadTest(unittest.TestCase):
         with mock.patch.object(fakes.QuietServer, "request_queue_size", 128):  # 50 gateway threads connect at once
             origin = fakes.start_upstream(self, SentinelUpstream)
         rt, port = fakes.start_gateway(self, origin)
-        record, waits = rt.db.request, []
-
-        def timed(row):
-            began = time.monotonic()
-            record(row)
-            waits.append(time.monotonic() - began)
-        rt.db.request = timed
+        gate, write = threading.Event(), rt.db._write
+        self.addCleanup(gate.set)
+        # The writer is held in its write until every client has its answers: a request that waited for the
+        # database would never be answered.
+        rt.db._write = lambda conn, items: gate.wait() and None or write(conn, items)
+        record, rows = rt.db.request, []
+        rt.db.request = lambda row: rows.append(record(row))
         statuses = []
 
         def client():  # one kept-alive connection per thread, as Claude Code holds them
-            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+            conn = http.client.HTTPConnection("127.0.0.1", port)
             for _ in range(40):
                 conn.request("POST", "/v1/messages", b'{"model":"m","stream":true}')
                 resp = conn.getresponse()
@@ -500,13 +497,13 @@ class LoadTest(unittest.TestCase):
             t.start()
             time.sleep(0.01)  # the listen backlog takes a burst of connects a few at a time
         for t in threads:
-            t.join(120)
+            t.join()
         self.assertEqual((len(statuses), set(statuses)), (2000, {200}))
         # A handler records its row after the last byte went out, so the client can finish first.
-        self.assertTrue(jail.wait_for(lambda: len(waits) == 2000, 30), "%d of 2000 rows recorded" % len(waits))
-        self.assertTrue(rt.db.flush(30))
-        self.assertEqual((len(waits), rt.db.drops, rt.db.errors), (2000, 0, 0))
-        self.assertLess(max(waits), 1.0, "a request waited on the database")  # a blocked write is seconds; a loaded host adds 0.2
+        self.assertTrue(jail.wait_for(lambda: len(rows) == 2000), "%d of 2000 rows recorded" % len(rows))
+        gate.set()
+        self.assertTrue(rt.db.flush())
+        self.assertEqual((len(rows), rt.db.drops, rt.db.errors), (2000, 0, 0))
         self.assertEqual(db.query(rt.db.path, "SELECT count(*) AS n, sum(input_tokens) AS t FROM requests"),
                          [{"n": 2000, "t": 2000 * 5110}])
 

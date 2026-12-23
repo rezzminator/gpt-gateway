@@ -22,7 +22,7 @@ class Clean(unittest.TestCase):
 """
 CHECKS_PASS = 'echo "CHECK stub-check PASS 0 new"\nexit 0\n'
 SC_PASS = "exit 0\n"
-SC_PINNED = "0.11.0"  # scripts/gate.sh SHELLCHECK_VERSION
+SC_PINNED = "0.12.0"  # scripts/gate.sh SHELLCHECK_VERSION
 CLEAN_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
 
 
@@ -58,7 +58,7 @@ class Tree:
     def gate(self, *args):
         env = jail.clean_env(self.root, PATH=self.bin + ':' + self.clean_path, GATE_TEST_PROBE="1")
         p = subprocess.run(["/bin/bash", os.path.join(self.root, "scripts", "gate.sh")] + list(args), env=env,
-                           capture_output=True, text=True, timeout=120)
+                           capture_output=True, text=True)
         lines = {}
         for line in p.stdout.splitlines():
             parts = line.split(None, 3)
@@ -110,7 +110,7 @@ class GateTest(unittest.TestCase):
             ("shellcheck", dict(shellcheck=None), "shellcheck not found on PATH — brew install shellcheck"),
             ("shellcheck", dict(shellcheck="exit 3\n"), "shellcheck exited 3"),
             ("shellcheck", dict(sc_version="0.9.0"),
-             "shellcheck 0.9.0 found, the gate pins 0.11.0 — install the v0.11.0 release from github.com/koalaman/shellcheck/releases"),
+             "shellcheck 0.9.0 found, the gate pins 0.12.0 — install the v0.12.0 release from github.com/koalaman/shellcheck/releases"),
             ("checks", dict(checks="exit 0\n"), "no CHECK line printed (exit 0)"),
             ("checks", dict(checks='echo "CHECK facade-env ERROR baseline missing"\nexit 2\n'), "facade-env (exit 2)"),
             ("tests", dict(tests=EMPTY), "Ran 0 tests"),

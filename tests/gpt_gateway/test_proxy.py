@@ -7,15 +7,15 @@ import os
 import socket
 import struct
 import threading
-import time
 import unittest
 from http.server import BaseHTTPRequestHandler
 from unittest import mock
 
 from gpt_gateway import clock
+from gpt_gateway.server import Server
 from tests import fakes, jail
 from tests.gpt_gateway.chatgpt import test_route as route_tests
-from tests.fakes import ERROR_BODY, JSON_BODY, RECORDER, SSE_BODY, SSE_EVENTS, Upstream, calls
+from tests.fakes import Bare, ERROR_BODY, JSON_BODY, RECORDER, SSE_BODY, SSE_EVENTS, Upstream, calls
 
 ODD = b'{"model":  "claude-x", "stream": true,\n "messages": [{"role": "user", "content": "hi"}]}'
 EDIT = 'NAME = "edit"\ndef on_request(ctx, req):\n    req.body["added"] = 1\n    req.mark_changed()\n'
@@ -36,20 +36,6 @@ def rows(rt, *names):
     return [{k: r[k] for k in names or ROW} for r in fakes.recorded(rt)]
 
 
-class Bare(BaseHTTPRequestHandler):
-    """Answers 404 with no body, no request id and no rate-limit header."""
-
-    protocol_version = "HTTP/1.1"
-
-    def log_message(self, *a):
-        pass
-
-    def do_GET(self):
-        self.send_response(404)
-        self.send_header("content-length", "0")
-        self.end_headers()
-
-
 class Resetting(BaseHTTPRequestHandler):
     """Streams the first event, then resets the connection (RST, no FIN) once the client has it (`relayed`)."""
 
@@ -67,7 +53,7 @@ class Resetting(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(b"%x\r\n%s\r\n" % (len(SSE_EVENTS[0]), SSE_EVENTS[0]))
         self.wfile.flush()
-        Resetting.relayed.wait(10)  # the gateway read the event and waits on the next
+        Resetting.relayed.wait()  # the gateway read the event and waits on the next
         self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
         self.connection.close()
         self.close_connection = True
@@ -75,7 +61,7 @@ class Resetting(BaseHTTPRequestHandler):
 
 def ended(module, n):
     """The recorded calls once `n` responses have ended: on_response_end runs after the client has the response."""
-    jail.wait_for(lambda: sum(c[0] == "on_response_end" for c in calls(module)) >= n, 5)
+    jail.wait_for(lambda: sum(c[0] == "on_response_end" for c in calls(module)) >= n)
     return calls(module)
 
 
@@ -121,7 +107,7 @@ class PassthroughTest(unittest.TestCase):
 
     def kept(self, port):
         """A client connection Claude Code's way: kept alive, so its upstream connection stays with it."""
-        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        conn = http.client.HTTPConnection("127.0.0.1", port)
         self.addCleanup(conn.close)
         return conn
 
@@ -206,7 +192,7 @@ class PassthroughTest(unittest.TestCase):
 
     def test_a_header_sent_twice_goes_upstream_twice_in_order(self):
         rt, port = fakes.start_gateway(self, self.up)
-        s = socket.create_connection(("127.0.0.1", port), timeout=5)
+        s = socket.create_connection(("127.0.0.1", port))
         s.sendall(b"POST /v1/json HTTP/1.1\r\nhost: x\r\nanthropic-beta: b1\r\nanthropic-beta: b2\r\n"
                   b"content-length: 2\r\nconnection: close\r\n\r\n{}")
         resp = http.client.HTTPResponse(s)
@@ -218,7 +204,7 @@ class PassthroughTest(unittest.TestCase):
     def test_an_unreadable_body_length_is_answered_400_and_never_forwarded(self):
         rt, port = fakes.start_gateway(self, self.up)
         for length in (b"abc", b"-5"):
-            s = socket.create_connection(("127.0.0.1", port), timeout=3)
+            s = socket.create_connection(("127.0.0.1", port))
             s.sendall(b"POST /v1/messages HTTP/1.1\r\nhost: x\r\ncontent-length: " + length + b"\r\n\r\n{}")
             resp = http.client.HTTPResponse(s)
             try:
@@ -248,13 +234,16 @@ class PassthroughTest(unittest.TestCase):
 
     def test_a_client_reset_writes_no_traceback(self):
         rt, port = fakes.start_gateway(self, self.up)
-        err = io.StringIO()
-        with contextlib.redirect_stderr(err):
-            s = socket.create_connection(("127.0.0.1", port), timeout=30)
+        err, done, shut = io.StringIO(), threading.Event(), Server.shutdown_request
+
+        def finished(server, request):
+            shut(server, request)
+            done.set()
+        with mock.patch.object(Server, "shutdown_request", finished), contextlib.redirect_stderr(err):
+            s = socket.create_connection(("127.0.0.1", port))
             s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
-            time.sleep(0.2)
             s.close()
-            time.sleep(0.3)
+            done.wait()  # the gateway is through with the connection
         self.assertEqual(err.getvalue(), "")
 
 
@@ -334,13 +323,16 @@ class HookExchangeTest(unittest.TestCase):
         self.assertEqual((err.status, err.error_head, err.completed), (429, ERROR_BODY, True))
 
     def test_a_client_that_leaves_mid_stream_is_reported(self):
-        up = fakes.start_upstream(self, fakes.SlowUpstream)
+        handler, hold = fakes.holding(fakes.SlowUpstream, self)
+        up = fakes.start_upstream(self, handler)
         rt, port = fakes.start_gateway(self, up, settings=chain("rec"), middleware={"rec": RECORDER.format(name="rec")})
-        s = socket.create_connection(("127.0.0.1", port), timeout=30)
+        s = socket.create_connection(("127.0.0.1", port))
         s.sendall(b"POST /v1/messages HTTP/1.1\r\nhost: x\r\ncontent-length: 2\r\n\r\n{}")
         s.recv(100)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
         s.close()
-        self.assertTrue(jail.wait_for(lambda: any(c[0] == "on_response_end" for c in calls("rec")), 5))
+        hold.release.set()  # the rest of the stream meets a client that has gone
+        self.assertTrue(jail.wait_for(lambda: any(c[0] == "on_response_end" for c in calls("rec"))))
         (end,) = [c[1] for c in calls("rec") if c[0] == "on_response_end"]
         self.assertEqual((end.completed, end.client_disconnected), (False, True))
         self.assertEqual(rows(rt, "method", "path", "completed", "client_disconnected", "kind", "note"), [
@@ -348,14 +340,16 @@ class HookExchangeTest(unittest.TestCase):
              "note": "rec=seen"}])
 
     def test_a_client_that_leaves_before_the_response_headers_is_reported(self):
-        up = fakes.start_upstream(self, fakes.LateUpstream)
+        handler, hold = fakes.holding(fakes.LateUpstream, self)
+        up = fakes.start_upstream(self, handler)
         rt, port = fakes.start_gateway(self, up, settings=chain("rec"), middleware={"rec": RECORDER.format(name="rec")})
-        s = socket.create_connection(("127.0.0.1", port), timeout=30)
+        s = socket.create_connection(("127.0.0.1", port))
         s.sendall(b"POST /v1/json HTTP/1.1\r\nhost: x\r\ncontent-length: 2\r\n\r\n{}")
-        time.sleep(0.1)
+        hold.entered.wait()
         s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
         s.close()
-        self.assertTrue(jail.wait_for(lambda: any(c[0] == "on_response_end" for c in calls("rec")), 5))
+        hold.release.set()
+        self.assertTrue(jail.wait_for(lambda: any(c[0] == "on_response_end" for c in calls("rec"))))
         (end,) = [c[1] for c in calls("rec") if c[0] == "on_response_end"]
         self.assertEqual((end.status, end.completed, end.client_disconnected), (200, False, True))
         self.assertEqual(rows(rt, "method", "path", "status", "completed", "client_disconnected"), [
@@ -499,7 +493,7 @@ class RelayRouteTest(unittest.TestCase):
                 rt.chain.event_sink.return_value = None
                 translator = Translator("gpt-test", {}, 10)
                 reader = Reader(upstream, translator, client)
-                reader.thread.join(5)  # everything the upstream said is queued before the client leaves
+                reader.thread.join()  # everything the upstream said is queued before the client leaves
                 reader.on_end = lambda: row.update(input_tokens=translator.input_tokens)
                 handler = Handler.__new__(Handler)
                 handler.command, handler.path, handler.close_connection = "POST", "/v1/messages", False
@@ -515,16 +509,21 @@ class RelayRouteTest(unittest.TestCase):
 
 class ClaudeRouteTimingTest(unittest.TestCase):
     def test_a_streamed_reply_carries_ttfb_ms_and_upstream_ms(self):
-        up = fakes.start_upstream(self, fakes.SlowUpstream)  # first event at once, the last about 1.5 s later
-        rt, port = fakes.start_gateway(self, up)
-        resp, data = fakes.request(port, "POST", "/v1/messages", b'{"model":"m","stream":true}')
-        self.assertEqual(resp.status, 200)
-        (row,) = fakes.recorded(rt)
-        self.assertIsNotNone(row["ttfb_ms"])
-        self.assertIsNotNone(row["upstream_ms"])
-        self.assertLess(row["ttfb_ms"], 700)
-        self.assertGreaterEqual(row["upstream_ms"], 1400)
-        self.assertLessEqual(row["upstream_ms"], row["total_ms"])
+        now, read = [1000.0], threading.Event()
+        self.addCleanup(read.set)
+
+        rt, port = fakes.start_gateway(self, fakes.start_upstream(self, fakes.timed(now, read)))
+        with mock.patch.object(clock, "monotonic", lambda: now[0]):
+            conn = http.client.HTTPConnection("127.0.0.1", port)
+            conn.request("POST", "/v1/messages", b'{"model":"m","stream":true}')
+            resp = conn.getresponse()
+            self.assertEqual(resp.status, 200)
+            self.assertIn(b"message_start", resp.read1(65536))
+            read.set()
+            resp.read()
+            conn.close()
+            (row,) = fakes.recorded(rt)
+        self.assertEqual((row["ttfb_ms"], row["upstream_ms"], row["total_ms"]), (250, 1750, 1750))
 
     def test_a_json_reply_and_an_error_reply_carry_them_too(self):
         rt, port = fakes.start_gateway(self, fakes.start_upstream(self))

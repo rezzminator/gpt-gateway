@@ -98,11 +98,8 @@ elif command == 'stop':
     pid = state.get('pid')
     if alive(pid):
         os.kill(pid, signal.SIGTERM)
-        end = time.monotonic() + 25
-        while alive(pid) and time.monotonic() < end:
+        while alive(pid):
             time.sleep(0.05)
-        if alive(pid):
-            sys.exit('stub systemctl: supervisor did not stop')
     state.pop('pid', None)
 elif command == 'kill':
     assert args[:2] == ['-s', 'HUP'], args
@@ -128,8 +125,24 @@ esac
 """
 PASSING = "import unittest\n\n\nclass Ok(unittest.TestCase):\n    def test_ok(self):\n        pass\n"
 FAILING = "import unittest\n\n\nclass Bad(unittest.TestCase):\n    def test_bad(self):\n        self.fail('no')\n"
-HANGING = ("import threading\nimport unittest\n\n\nclass Stuck(unittest.TestCase):\n"
-           "    def test_stuck(self):\n        threading.Event().wait()\n")
+HANGING = ("import builtins\nimport threading\nimport unittest\n\n\nclass Stuck(unittest.TestCase):\n"
+           "    def test_stuck(self):\n        self.assertEqual(builtins.limit, 600.0)\n        builtins.expire()\n"
+           "        threading.Event().wait()\n")
+# The install's test run, its hung-test limit armed by the stuck test instead of at start: however slow the host,
+# the limit install.sh set expires only once test_stuck is running.
+LIMIT_ON_DEMAND = """#!/usr/bin/python3 -I
+import builtins, faulthandler, os, sys
+if '-c' in sys.argv and 'dump_traceback_later' in sys.argv[sys.argv.index('-c') + 1]:
+    at, arm = sys.argv.index('-c'), faulthandler.dump_traceback_later
+
+    def hold(limit, **options):
+        builtins.limit, builtins.expire = limit, lambda: arm(0.001, **options)
+    faulthandler.dump_traceback_later, code, sys.dont_write_bytecode = hold, sys.argv[at + 1], True
+    sys.argv = ['-c'] + sys.argv[at + 2:]
+    exec(code, {'__name__': '__main__'})
+else:
+    os.execv('/usr/bin/python3', ['/usr/bin/python3'] + sys.argv[1:])
+"""
 
 
 class Host:
@@ -150,6 +163,12 @@ class Host:
         self.port = jail.free_port()
         assert self.port != 18787, 'the jail must never bind the live port'
         self.env = {}
+        if hangs:
+            python = os.path.join(self.root, "limit-on-demand-python")
+            with open(python, "w") as f:
+                f.write(LIMIT_ON_DEMAND)
+            os.chmod(python, 0o755)
+            self.env["GPT_GATEWAY_PYTHON"] = python
         os.makedirs(os.path.dirname(self.claude))
         self.write_claude({"env": {"KEEP": "1"}})
         for item in dict.fromkeys(jail.ship_list() + ["middleware", "service"]):
@@ -159,6 +178,7 @@ class Host:
                 shutil.copytree(src, target, dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__"))
             else:
                 shutil.copy2(src, target)
+        jail.lift_limits(self.src)
         os.makedirs(os.path.join(self.src, "tests"))
         open(os.path.join(self.src, "tests", "__init__.py"), "w").close()
         with open(os.path.join(self.src, "tests", "test_one.py"), "w") as f:
@@ -206,7 +226,7 @@ class Host:
     def run(self, script, *args, disabled=True):
         env = self.environment(disabled)
         p = subprocess.run(["/bin/sh", os.path.join(self.src, "service", script)] + list(args), env=env,
-                           capture_output=True, text=True, timeout=120)
+                           capture_output=True, text=True)
         return p.returncode, p.stdout + p.stderr
 
     def install(self, *args):
@@ -224,7 +244,7 @@ class Host:
 
     def ctl(self, verb):
         result = subprocess.run(['/bin/sh', os.path.join(self.dest, 'ctl.sh'), verb], env=self.environment(),
-                                capture_output=True, text=True, timeout=40)
+                                capture_output=True, text=True)
         return result.returncode, result.stdout + result.stderr
 
     def systemctl_calls(self):

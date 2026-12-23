@@ -27,7 +27,7 @@ class ReaderTest(unittest.TestCase):
         self.assertEqual(response.read(), b"")
         done.assert_called_once_with()
         self.assertTrue(reader.thread.daemon)
-        reader.thread.join(1)
+        reader.thread.join()
         self.assertFalse(reader.thread.is_alive())
 
     def test_queue_timeout_drives_idle_without_socket_timeout(self):
@@ -80,7 +80,7 @@ class ReaderTest(unittest.TestCase):
             upstream.read1.side_effect = sent
             reader = Reader(upstream, Translator("gpt-test", {}, 10), Mock())
             self.assertTrue(reader.next())
-            reader.thread.join(5)
+            reader.thread.join()
             self.assertEqual(reader.complete(), complete)
 
     def test_abandoned_it_reports_the_usage_it_already_holds_and_invents_nothing(self):
@@ -90,7 +90,7 @@ class ReaderTest(unittest.TestCase):
             upstream.read1.side_effect = sent
             translator = Translator("gpt-test", {}, 10)
             reader = Reader(upstream, translator, Mock())
-            reader.thread.join(5)
+            reader.thread.join()
             reader.on_end = done = Mock()
             reader.abandon()
             reader.abandon()

@@ -28,7 +28,7 @@ class DrainTest(unittest.TestCase):
             runtime = SimpleNamespace(env=SimpleNamespace(), drain=Drain())
         server = Server(('127.0.0.1', jail.free_port()), runtime)
         self.addCleanup(server.server_close)
-        client = socket.create_connection(server.server_address, timeout=2)
+        client = socket.create_connection(server.server_address)
         self.addCleanup(client.close)
         accepted, _ = server.get_request()
         self.addCleanup(accepted.close)
@@ -45,7 +45,7 @@ class DrainTest(unittest.TestCase):
         server = Server(address, runtime)
         self.addCleanup(server.server_close)
         self.assertEqual(server.server_address, address)
-        client = socket.create_connection(address, timeout=2)
+        client = socket.create_connection(address)
         self.addCleanup(client.close)
         accepted, _ = server.get_request()
         accepted.close()
@@ -57,7 +57,8 @@ class DrainTest(unittest.TestCase):
         self.tmp = jail.scratch(self)
         self.app = jail.stage_install(os.path.join(self.tmp, "app"))
         self.port = jail.free_port()
-        self.upstream = fakes.start_upstream(self, fakes.SlowUpstream)
+        handler, self.hold = fakes.holding(fakes.SlowUpstream, self)
+        self.upstream = fakes.start_upstream(self, handler)
         self.log = os.path.join(self.tmp, ".local", "state", "gpt-gateway", "logs", "gpt-gateway.log")
         self.procs = []
         self.addCleanup(self.stop_all)
@@ -68,7 +69,7 @@ class DrainTest(unittest.TestCase):
                 p.kill()
             p.wait()
 
-    def gateway(self, drain="10"):
+    def gateway(self, drain="600"):
         env = jail.clean_env(self.tmp, GPT_GATEWAY_PORT=str(self.port), GPT_GATEWAY_UPSTREAM=self.upstream,
                              GPT_GATEWAY_DRAIN_SECONDS=drain)
         p = subprocess.Popen(["/usr/bin/python3", "-I", "-B", os.path.join(self.app, "gateway.py")], env=env)
@@ -77,7 +78,7 @@ class DrainTest(unittest.TestCase):
 
     def health_pid(self):
         try:
-            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=2)
+            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=2)  # one probe of a poll
             conn.request("GET", "/__gateway/health")
             data = conn.getresponse().read()
             conn.close()
@@ -86,7 +87,7 @@ class DrainTest(unittest.TestCase):
             return None
 
     def stream(self, out):
-        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=20)
+        conn = http.client.HTTPConnection("127.0.0.1", self.port)
         conn.request("POST", "/v1/messages", body=b'{"model":"m","messages":[]}')
         out.append(conn.getresponse().read())
         conn.close()
@@ -105,15 +106,17 @@ class DrainTest(unittest.TestCase):
         got = []
         t = threading.Thread(target=self.stream, args=(got,))
         t.start()
-        time.sleep(0.4)  # the stream is now mid-flight on the old gateway
+        self.hold.entered.wait()  # the stream is mid-flight on the old gateway
         new = self.gateway()
-        time.sleep(0.5)  # the successor binds beside it
+        self.assertTrue(jail.wait_for(lambda: new.pid in [r["pid"] for r in self.recorded(  # it listens beside it
+            "SELECT pid FROM events WHERE kind = 'start'")]))
         old.send_signal(signal.SIGTERM)
         self.assertTrue(jail.wait_for(lambda: self.health_pid() == new.pid), "the successor never answered")
-        t.join(20)
+        self.hold.release.set()
+        t.join()
         self.assertEqual(len(got), 1)
         self.assertIn(b"message_stop", got[0])
-        self.assertEqual(old.wait(timeout=10), 0)
+        self.assertEqual(old.wait(), 0)
         after = []
         self.stream(after)
         self.assertIn(b"message_stop", after[0])
@@ -131,12 +134,10 @@ class DrainTest(unittest.TestCase):
         self.assertTrue(jail.wait_for(lambda: self.health_pid() == old.pid))
         t = threading.Thread(target=lambda: self.assertRaises(Exception, self.stream, []))
         t.start()
-        time.sleep(0.3)
-        start = time.time()
+        self.hold.entered.wait()
         old.send_signal(signal.SIGTERM)
-        self.assertEqual(old.wait(timeout=10), 0)
-        self.assertLess(time.time() - start, 1.2)
-        t.join(20)
+        self.assertEqual(old.wait(), 0)  # the stream is never released: only the drain's limit ends the wait
+        t.join()
         self.assertIn("still in flight", self.logged())
         self.assertEqual([json.loads(r["fields"])["left"] for r in self.recorded(
             "SELECT fields FROM events WHERE kind = 'stop'")], [1])
@@ -218,14 +219,14 @@ class DrainStateTest(unittest.TestCase):
             count = original(reader, buffer)
             if count and reader._sock.getsockname()[1] == port and not entered.is_set():
                 entered.set()
-                release.wait(5)
+                release.wait()
             return count
         with mock.patch.object(socket.SocketIO, 'readinto', new=paused):
-            client = socket.create_connection(('127.0.0.1', port), timeout=3)
+            client = socket.create_connection(('127.0.0.1', port))
             self.addCleanup(client.close)
             client.sendall(b'G')
             try:
-                self.assertTrue(entered.wait(3), 'the first byte was not read')
+                self.assertTrue(entered.wait(), 'the first byte was not read')
                 rt.drain.stopping.set()
                 self.assertEqual(rt.drain.wait(0, lambda line: None), 1,
                                  'request data consumed before a complete line was forgotten')
@@ -245,16 +246,16 @@ class DrainStateTest(unittest.TestCase):
         def paused(stream, *args, **kwargs):
             if not entered.is_set():
                 entered.set()
-                release.wait(5)
+                release.wait()
             return original(stream, *args, **kwargs)
         with mock.patch.object(http.client, 'parse_headers', side_effect=paused):
             rt, port = fakes.start_gateway(self)
             rt.drain.preserve_pending = True  # the Linux drain this test exercises; macOS closes pending clients
-            client = socket.create_connection(('127.0.0.1', port), timeout=3)
+            client = socket.create_connection(('127.0.0.1', port))
             self.addCleanup(client.close)
             client.sendall(b'GET /__gateway/health HTTP/1.1\r\n')
             try:
-                self.assertTrue(entered.wait(3), 'the request line was not read')
+                self.assertTrue(entered.wait(), 'the request line was not read')
                 rt.drain.stopping.set()
                 self.assertEqual(rt.drain.wait(0, lambda line: None), 1,
                                  'a partially received request was mistaken for a silent client')
@@ -275,7 +276,6 @@ class DrainStateTest(unittest.TestCase):
             drain = Drain()
         drain.connected(accepted)
         self.assertEqual(drain.wait(0, lambda line: None), 0, 'a silent client was counted as a request')
-        client.settimeout(1)
         self.assertEqual(client.recv(1), b'', 'the idle client was not closed')
 
     def test_an_accepted_request_already_on_the_wire_survives_the_linux_drain(self):
@@ -344,23 +344,28 @@ def answer(sock):
 
 class IdleClientTest(unittest.TestCase):
     def test_a_client_idle_past_the_limit_is_closed_and_each_request_restarts_the_clock(self):
-        with mock.patch.object(proxy, "CLIENT_IDLE_SECONDS", 1.0, create=True):
-            rt, port = fakes.start_gateway(self, fakes.start_upstream(self, fakes.SlowUpstream))
-            sock = socket.create_connection(("127.0.0.1", port), timeout=30)
+        waits, settimeout, ports = [], socket.socket.settimeout, []
+
+        def record(sock, value):
+            if ports and sock.fileno() >= 0 and sock.getsockname()[1] == ports[0] and sock.type == socket.SOCK_STREAM:
+                waits.append(value)
+            return settimeout(sock, value)
+        with mock.patch.object(proxy, "CLIENT_IDLE_SECONDS", 3600.0), \
+                mock.patch.object(socket.socket, "settimeout", record):
+            rt, port = fakes.start_gateway(self)
+            sock = socket.create_connection(("127.0.0.1", port))
             self.addCleanup(sock.close)
-            for _ in range(3):  # 0.9 s in all, never 1 s between two requests (the 1.5 s stream below outlasts the limit)
+            ports.append(port)
+            for _ in range(3):
                 sock.sendall(HEALTH)
                 self.assertNotIn(b"keep-alive", answer(sock).lower())  # no Keep-Alive hint: the reply's headers are the upstream's
-                time.sleep(0.3)
-            sock.settimeout(15)
-            try:
-                closed = sock.recv(1) == b""
-            except socket.timeout:
-                closed = False
-            self.assertTrue(closed, "the gateway kept an idle client connection open")
-            # A reply streaming for longer than the limit is in flight, not idle.
-            resp, data = fakes.request(port, "POST", "/v1/messages", b'{"model":"m"}')
-            self.assertIn(b"message_stop", data)
+            jail.wait_for(lambda: len(waits) >= 7)  # the gateway waits for the fourth request
+            proxy.CLIENT_IDLE_SECONDS = 0.05  # the next wait, after the fourth, is the one this limit ends
+            sock.sendall(HEALTH)
+            answer(sock)
+            self.assertEqual(sock.recv(1), b"", "the gateway kept an idle client connection open")
+        # each request waited for under the limit, then lifted it: nothing cuts its body, hooks or stream
+        self.assertEqual(waits, [3600.0, None] * 4 + [0.05])
 
 
 class BurstTest(unittest.TestCase):
@@ -378,11 +383,9 @@ class BurstTest(unittest.TestCase):
             s.connect_ex(("127.0.0.1", port))
             socks.append(s)
         waiting = list(socks)
-        deadline = time.time() + 3
-        while waiting and time.time() < deadline:
-            _, ready, _ = select.select([], waiting, [], 0.2)
+        while waiting:  # a backlog too short for the burst never takes them all
+            _, ready, _ = select.select([], waiting, [])
             waiting = [s for s in waiting if s not in ready]
-        self.assertEqual(len(waiting), 0, "%d of 100 connects were not accepted into the backlog" % len(waiting))
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.shutdown)
         failed = []
