@@ -353,9 +353,9 @@ class IdleClientTest(unittest.TestCase):
         with mock.patch.object(proxy, "CLIENT_IDLE_SECONDS", 3600.0), \
                 mock.patch.object(socket.socket, "settimeout", record):
             rt, port = fakes.start_gateway(self)
+            ports.append(port)  # before the connect: a busy machine accepts, and sets the limit, at once
             sock = socket.create_connection(("127.0.0.1", port))
             self.addCleanup(sock.close)
-            ports.append(port)
             for _ in range(3):
                 sock.sendall(HEALTH)
                 self.assertNotIn(b"keep-alive", answer(sock).lower())  # no Keep-Alive hint: the reply's headers are the upstream's
