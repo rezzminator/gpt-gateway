@@ -208,70 +208,98 @@ class WebSocketRouteTest(unittest.TestCase):
         self.assertEqual(len(self.fake.upgrades), 2)
         self.assertIn("ended-early", self.close_reasons(rt))
 
-    def concurrent(self, port, first, second):
-        """Send `first`, then `second` while the backend still holds `first`'s answer; both statuses."""
-        statuses = {}
-        thread = threading.Thread(target=lambda: statuses.update(first=self.send(port, first)[0].status))
-        thread.start()
-        time.sleep(0.2)
-        statuses["second"] = self.send(port, second)[0].status
-        thread.join(60)
-        self.assertFalse(thread.is_alive(), "the first request never finished")
-        return statuses
+    def concurrent(self, rt, port, first, second, hold, answered=False):
+        """Send `first`, then `second` once the backend stops `first` at `hold`; release it once `second` waits for
+        the lane (`answered`: once `second` has its answer). Both statuses, and each timeout the lane was waited on."""
+        statuses, waits, parked = {}, [], threading.Event()
+        returned = rt.chatgpt.client.sockets.returned
+        wait = returned.wait
+
+        def waiting(timeout=None):
+            waits.append(timeout)
+            if not answered:
+                parked.set()
+            return wait(timeout)
+
+        def send(name, body):
+            try:
+                statuses[name] = self.send(port, body)[0].status
+            finally:
+                if name == "second":
+                    parked.set()
+        with patch.object(returned, "wait", side_effect=waiting):
+            threads = [threading.Thread(target=send, args=pair) for pair in (("first", first), ("second", second))]
+            threads[0].start()
+            hold.entered.wait()
+            threads[1].start()
+            parked.wait()
+            hold.release.set()
+            for thread in threads:
+                thread.join()
+        return statuses, waits
 
     def test_an_activity_summary_fork_waits_for_its_lanes_busy_socket_and_rides_its_cache(self):
         # Claude Code sends the fork while the agent's request still runs; a second socket lands on another backend
         # server, whose cache holds only the lane's opening prefix.
-        self.fake.stall = [0.8]
+        hold = fakes.Hold(self)
+        self.fake.stall = [hold]
         rt, port = self.gateway()
         agent = dict(self.body, messages=turn_tests.START + [turn_tests.CALL, turn_tests.RESULT])
         fork = dict(self.body, messages=turn_tests.START + [turn_tests.CALL, turn_tests.FORK])
-        self.assertEqual(self.concurrent(port, agent, fork), {"first": 200, "second": 200})
+        self.assertEqual(self.concurrent(rt, port, agent, fork, hold)[0], {"first": 200, "second": 200})
         self.assertEqual(len(self.fake.upgrades), 1)
         self.assertEqual(sorted(self.endings(rt)), [(0, 0, "ws", FULL), (1, 0, "ws", FULL)])  # the waiter can end first
 
     def test_an_agent_request_waits_for_the_fork_holding_its_lanes_socket(self):
         # The agent's next request can arrive while the fork still holds the socket; a second socket would read the
         # lane's whole prefix uncached and stay in the pool serving later requests from a stale one.
-        self.fake.stall = [0.8]
+        hold = fakes.Hold(self)
+        self.fake.stall = [hold]
         rt, port = self.gateway()
         agent = dict(self.body, messages=turn_tests.START + [turn_tests.CALL, turn_tests.RESULT])
         fork = dict(self.body, messages=turn_tests.START + [turn_tests.CALL, turn_tests.FORK])
-        self.assertEqual(self.concurrent(port, fork, agent), {"first": 200, "second": 200})
+        self.assertEqual(self.concurrent(rt, port, fork, agent, hold)[0], {"first": 200, "second": 200})
         self.assertEqual(len(self.fake.upgrades), 1)
         self.assertEqual(sorted(self.endings(rt)), [(0, 0, "ws", FULL), (1, 0, "ws", FULL)])  # the waiter can end first
 
     def test_a_request_arriving_while_its_lanes_first_socket_opens_waits_for_it(self):
         # Until the upgrade answers, the opening socket is neither idle nor busy; a fork arriving then must still wait.
-        self.fake.slow_upgrade = [0.6]
+        hold = fakes.Hold(self)
+        self.fake.slow_upgrade = [hold]
         rt, port = self.gateway()
         agent = dict(self.body, messages=turn_tests.START + [turn_tests.CALL, turn_tests.RESULT])
         fork = dict(self.body, messages=turn_tests.START + [turn_tests.CALL, turn_tests.FORK])
-        self.assertEqual(self.concurrent(port, agent, fork), {"first": 200, "second": 200})
+        self.assertEqual(self.concurrent(rt, port, agent, fork, hold)[0], {"first": 200, "second": 200})
         self.assertEqual(len(self.fake.upgrades), 1)
         self.assertEqual(len(fakes.events(rt, "websocket_open")), 1)
         self.assertNotIn("lane-spare", self.close_reasons(rt))
 
     def test_a_fork_waits_out_a_generation_longer_than_the_lane_wait(self):
         # The agent's request can generate for minutes; the fork only labels its last action, so it waits it out.
-        self.fake.stall = [0.8]
+        hold = fakes.Hold(self)
+        self.fake.stall = [hold]
         rt, port = self.gateway()
         agent = dict(self.body, messages=turn_tests.START + [turn_tests.CALL, turn_tests.RESULT])
         fork = dict(self.body, messages=turn_tests.START + [turn_tests.CALL, turn_tests.FORK])
         with patch("gpt_gateway.chatgpt.websocket.LANE_WAIT_SECONDS", 0.1):
-            self.assertEqual(self.concurrent(port, agent, fork), {"first": 200, "second": 200})
+            statuses, waits = self.concurrent(rt, port, agent, fork, hold)
+        self.assertEqual(statuses, {"first": 200, "second": 200})
+        self.assertGreater(waits[0], 60, "the fork waited no longer than the lane wait")
         self.assertEqual(len(self.fake.upgrades), 1)
         self.assertEqual((fakes.events(rt, "lane_wait"), len(fakes.events(rt, "websocket_open"))), ([], 1))
 
     def test_a_wait_that_runs_out_opens_another_socket_and_the_lane_keeps_the_one_back_last(self):
-        self.fake.stall = [0.8]
+        hold = fakes.Hold(self)
+        self.fake.stall = [hold]
         rt, port = self.gateway()
         agent = dict(self.body, messages=turn_tests.START + [turn_tests.CALL, turn_tests.RESULT])
         with patch("gpt_gateway.chatgpt.websocket.LANE_WAIT_SECONDS", 0.1):
-            self.assertEqual(self.concurrent(port, agent, agent), {"first": 200, "second": 200})
+            self.assertEqual(self.concurrent(rt, port, agent, agent, hold, answered=True)[0],
+                             {"first": 200, "second": 200})
         self.assertEqual(len(self.fake.upgrades), 2)
-        self.fake.stall = [0.8]
-        self.assertEqual(self.concurrent(port, agent, agent), {"first": 200, "second": 200})
+        hold = fakes.Hold(self)
+        self.fake.stall = [hold]
+        self.assertEqual(self.concurrent(rt, port, agent, agent, hold)[0], {"first": 200, "second": 200})
         self.assertEqual(len(self.fake.upgrades), 2)
         self.assertEqual([e["fields"]["wait_s"] for e in fakes.events(rt, "lane_wait")], [0.1])
         self.assertEqual(self.close_reasons(rt).count("lane-spare"), 1)

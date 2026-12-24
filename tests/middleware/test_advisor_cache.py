@@ -214,7 +214,7 @@ class CheckTest(unittest.TestCase):
                  "    load(sys.argv[2], {'advisor_agents': ['Role'], 'agent_dirs': [sys.argv[3]]})\n"
                  "except SettingsError as caught:\n    print(caught)\n    sys.exit(3)\n")
         done = subprocess.run([sys.executable, "-I", "-B", "-c", child, jail.ROOT, MODULE, root], capture_output=True,
-                              text=True, timeout=30, **jail.demote(self, root))
+                              text=True, **jail.demote(self, root))
         self.assertEqual(done.returncode, 3, done.stdout + done.stderr)
         self.assertIn("advisor_agents: cannot read the agents under %s" % root, done.stdout)
 

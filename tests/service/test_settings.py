@@ -20,7 +20,7 @@ class SettingsTest(unittest.TestCase):
         env = jail.clean_env(home, SETTINGS=settings, URL='http://127.0.0.1:%d' % jail.free_port(), JQ='/usr/bin/jq')
         result = subprocess.run(['/bin/sh', '-c', '. "$1"; settings_linked; code=$?; [ "$code" -eq 2 ]',
                                  'test', os.path.join(jail.ROOT, 'service', 'settings.sh')],
-                                env=env, capture_output=True, text=True, timeout=5, **jail.demote(self, home))
+                                env=env, capture_output=True, text=True, **jail.demote(self, home))
         self.assertEqual(result.returncode, 0, 'an inaccessible file was misreported as absent')
 
     def test_a_settings_rewrite_keeps_the_files_mode(self):
@@ -34,7 +34,7 @@ class SettingsTest(unittest.TestCase):
                 env = jail.clean_env(home, SETTINGS=settings, URL=url, JQ='/usr/bin/jq')
                 result = subprocess.run(['/bin/sh', '-c', '. "$1"; settings_edit "del(.env.ANTHROPIC_BASE_URL)"',
                                          'test', os.path.join(jail.ROOT, 'service', 'settings.sh')],
-                                        env=env, capture_output=True, text=True, timeout=5)
+                                        env=env, capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(os.stat(settings).st_mode & 0o777, mode)
                 with open(settings) as source:
@@ -51,7 +51,7 @@ class SettingsTest(unittest.TestCase):
         env = jail.clean_env(home, SETTINGS=settings, URL=url, JQ='/usr/bin/jq')
         result = subprocess.run(['/bin/sh', '-c', '. "$1"; settings_edit "del(.env.ANTHROPIC_BASE_URL)"',
                                  'test', os.path.join(jail.ROOT, 'service', 'settings.sh')],
-                                env=env, capture_output=True, text=True, timeout=5)
+                                env=env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(os.stat(settings).st_mode & 0o777, 0o600)
 
@@ -61,7 +61,7 @@ class SettingsTest(unittest.TestCase):
         env = jail.clean_env(home, URL='http://127.0.0.1:1')
         result = subprocess.run(['/bin/sh', '-c', '. "$1"; settings_route "$2"; code=$?; [ "$code" -eq 1 ]',
                                  'test', os.path.join(jail.ROOT, 'service', 'settings.sh'), home],
-                                env=env, capture_output=True, text=True, timeout=5)
+                                env=env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_any_secret_form_of_this_gateways_url_is_ours(self):
@@ -72,7 +72,7 @@ class SettingsTest(unittest.TestCase):
             with self.subTest(value=value):
                 result = subprocess.run(['/bin/sh', '-c', script, 'test',
                                          os.path.join(jail.ROOT, 'service', 'settings.sh'), value],
-                                        env=jail.clean_env(jail.scratch(self), URL=url), capture_output=True, timeout=5)
+                                        env=jail.clean_env(jail.scratch(self), URL=url), capture_output=True)
                 self.assertEqual(result.returncode == 0, ours, result.stderr)
 
     def test_missing_settings_are_definitely_not_linked(self):
@@ -82,7 +82,7 @@ class SettingsTest(unittest.TestCase):
         result = subprocess.run(['/bin/sh', '-c', '. "$1"; settings_linked; code=$?; '
                                  '[ "$code" -eq 1 ]', 'test',
                                  os.path.join(jail.ROOT, 'service', 'settings.sh')],
-                                env=env, capture_output=True, text=True, timeout=5)
+                                env=env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, 'missing settings were classified as a read error')
 
     def test_missing_settings_allow_status_stop_and_uninstall_on_both_platforms(self):

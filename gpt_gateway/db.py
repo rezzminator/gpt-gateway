@@ -23,6 +23,7 @@ from .log import record
 QUEUE_SIZE = 10000
 BATCH = 500  # rows per transaction
 PRUNE_SECONDS = 3600
+WAIT_SECONDS = 5.0  # the longest a caller waits for the writer, and SQLite for another connection\'s lock
 TEXT_CAP = 600  # characters of any text a row holds
 ROW_ERRORS = (sqlite3.IntegrityError, sqlite3.InterfaceError, OverflowError, ValueError, TypeError)  # one row's values
 
@@ -173,14 +174,15 @@ class Db:
         with self.lock:
             return "db=%s db_rows=%d db_drops=%d db_errors=%d" % (self.path, self.rows, self.drops, self.errors)
 
-    def flush(self, timeout=5.0):
+    def flush(self, timeout=None):
         """Whether every row queued before this call was written or counted within `timeout` seconds."""
-        return self._marker("flush", timeout)
+        return self._marker("flush", WAIT_SECONDS if timeout is None else timeout)
 
-    def close(self, timeout=5.0):
+    def close(self, timeout=None):
         """Write what is queued, then stop the writer; whether it stopped within `timeout` seconds."""
         if self.thread is None:
             return True
+        timeout = WAIT_SECONDS if timeout is None else timeout
         stopped = self._marker("stop", timeout)
         self.thread.join(timeout)
         return stopped and not self.thread.is_alive()
@@ -216,7 +218,7 @@ class Db:
         directory = os.path.dirname(self.path)
         if directory:
             os.makedirs(directory, mode=0o700, exist_ok=True)
-        conn = sqlite3.connect(self.path, timeout=5.0, isolation_level=None)
+        conn = sqlite3.connect(self.path, timeout=WAIT_SECONDS, isolation_level=None)
         try:
             os.chmod(self.path, 0o600)
             conn.execute("PRAGMA journal_mode=WAL")
@@ -359,7 +361,7 @@ def query(path, sql, args=()):
     if not os.path.exists(path):
         raise DbError("%s: no database" % path)
     try:
-        conn = sqlite3.connect("file:%s?mode=ro" % quote(path), uri=True, timeout=5.0)
+        conn = sqlite3.connect("file:%s?mode=ro" % quote(path), uri=True, timeout=WAIT_SECONDS)
         try:
             cursor = conn.execute(sql, args)
             names = [column[0] for column in cursor.description or ()]

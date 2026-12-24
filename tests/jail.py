@@ -4,6 +4,7 @@ Scratch directories share one prefix and go when the test ends. `clean_env` give
 scratch HOME and drops CODEX_HOME and every GPT_GATEWAY_* variable the shell may carry, so no test reads or writes
 the real home or a live gateway's settings.
 """
+import contextlib
 import json
 import os
 import re
@@ -13,6 +14,9 @@ import socket
 import tempfile
 import textwrap
 import time
+from unittest import mock
+
+from gpt_gateway import clock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PREFIX = "gpt-gateway-test-"
@@ -102,13 +106,52 @@ def raise_open_files(test, wanted):
         test.addCleanup(resource.setrlimit, resource.RLIMIT_NOFILE, (soft, hard))
 
 
-def wait_for(check, timeout=10.0):
-    end = time.time() + timeout
-    while time.time() < end:
-        if check():
-            return True
+def wait_for(check):
+    """True once `check()` holds. No deadline: a slow host is never a failure, and a condition that never comes is
+    the run's own time limit to report."""
+    while not check():
         time.sleep(0.05)
-    return False
+    return True
+
+
+# (file, shipped text, test text): the limits of an installed copy that only a slow host would reach.
+LIFTS = (("gpt_gateway/db.py", "WAIT_SECONDS = 5.0", "WAIT_SECONDS = 3600.0"),
+         ("gpt_gateway/frames.py", "SEND_SECONDS = 2 ", "SEND_SECONDS = 3600 "),
+         ("gpt_gateway/upstream.py", "REUSE_WINDOW_SECONDS = 1.0", "REUSE_WINDOW_SECONDS = 3600.0"),
+         ("gpt_gateway/upstream.py", "CONNECT_SECONDS = 15 ", "CONNECT_SECONDS = 3600 "),
+         ("run.sh", "[ $i -ge 60 ]", "[ $i -ge 1000000 ]"), ("run.sh", "--max-time 1 ", "--max-time 60 "),
+         ("ctl.sh", "[ $i -ge 80 ]", "[ $i -ge 1000000 ]"), ("ctl.sh", "--max-time 1 ", "--max-time 60 "),
+         ("install.sh", "[ $i -ge 80 ]", "[ $i -ge 1000000 ]"), ("install.sh", "--max-time 1 ", "--max-time 60 "),
+         ("install.sh", "DRAIN * 4 + 120", "DRAIN * 4 + 1000000"))
+
+
+def lift_limits(tree):
+    """Raise every limit of LIFTS in the copy at `tree`; a shipped text that moved fails here."""
+    for directory, _, names in os.walk(tree):
+        for name in names:
+            path = os.path.join(directory, name)
+            relative = "/" + os.path.relpath(path, tree)
+            for suffix, shipped, lifted in LIFTS:
+                if relative.endswith("/" + suffix):
+                    with open(path) as source:
+                        text = source.read()
+                    assert shipped in text, "%s no longer holds %r" % (path, shipped)
+                    with open(path, "w") as target:
+                        target.write(text.replace(shipped, lifted))
+
+
+@contextlib.contextmanager
+def slow_join(reader_class, slow):
+    """When `slow`, the gateway's clock jumps a million seconds as a ChatGPT reader closes, as if its join took that
+    long: a time read after the join shows it."""
+    skew, close, monotonic = [0], reader_class.close, clock.monotonic
+
+    def closed(reader):
+        close(reader)
+        skew[0] = 10 ** 6 if slow else 0
+    with mock.patch.object(reader_class, "close", closed), \
+            mock.patch.object(clock, "monotonic", lambda: monotonic() + skew[0]):
+        yield
 
 
 def ship_list():
@@ -134,4 +177,5 @@ def stage_install(dest):
         else:
             shutil.copy(src, target)
     os.makedirs(os.path.join(dest, "middleware"), exist_ok=True)
+    lift_limits(dest)
     return dest

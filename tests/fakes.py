@@ -76,10 +76,29 @@ class Upstream(BaseHTTPRequestHandler):
     do_GET = do_POST
 
 
+class Hold:
+    """A point a fake stops at: `entered` is set once it is there, and it goes on when the test sets `release`."""
+
+    def __init__(self, test):
+        self.entered, self.release = threading.Event(), threading.Event()
+        test.addCleanup(self.release.set)
+
+    def wait_here(self):
+        self.entered.set()
+        self.release.wait()
+
+
+def holding(handler, test):
+    """(a subclass of `handler` that stops at a Hold, that Hold)."""
+    hold = Hold(test)
+    return type(handler.__name__, (handler,), {"hold": hold}), hold
+
+
 class SlowUpstream(BaseHTTPRequestHandler):
     """Streams a messages response over about 1.5 seconds."""
 
     protocol_version = "HTTP/1.1"
+    hold = None  # a Hold to stop at after the first event, see holding()
 
     def log_message(self, *a):
         pass
@@ -95,6 +114,8 @@ class SlowUpstream(BaseHTTPRequestHandler):
                 e = b"event: ping\ndata: {\"i\":%d}\n\n" % i
                 self.wfile.write(b"%x\r\n%s\r\n" % (len(e), e))
                 self.wfile.flush()
+                if i == 0 and self.hold:
+                    self.hold.wait_here()
                 time.sleep(0.25)
             e = b'event: message_stop\ndata: {"type":"message_stop"}\n\n'
             self.wfile.write(b"%x\r\n%s\r\n0\r\n\r\n" % (len(e), e))
@@ -103,16 +124,17 @@ class SlowUpstream(BaseHTTPRequestHandler):
 
 
 class LateUpstream(BaseHTTPRequestHandler):
-    """Answers a JSON body after half a second, so a client can leave before the response headers arrive."""
+    """Answers a JSON body once its Hold is released, so a client can leave before the response headers arrive."""
 
     protocol_version = "HTTP/1.1"
+    hold = None
 
     def log_message(self, *a):
         pass
 
     def do_POST(self):
         self.rfile.read(int(self.headers.get("content-length") or 0))
-        time.sleep(0.5)
+        self.hold.wait_here()
         try:
             self.send_response(200)
             self.send_header("content-type", "application/json")
@@ -121,6 +143,44 @@ class LateUpstream(BaseHTTPRequestHandler):
             self.wfile.write(JSON_BODY)
         except (BrokenPipeError, ConnectionResetError):
             pass  # the gateway dropped this upstream connection once its client left
+
+
+def timed(now, read):
+    """An upstream that moves the gateway's clock `now` by hand: 0.25 s before its first event, then, once `read` is
+    set, 1.5 s more before its last."""
+    class Timed(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *a):
+            pass
+
+        def do_POST(inner):
+            inner.rfile.read(int(inner.headers["content-length"]))
+            now[0] += 0.25
+            inner.send_response(200)
+            inner.send_header("content-type", "text/event-stream")
+            inner.send_header("transfer-encoding", "chunked")
+            inner.end_headers()
+            inner.wfile.write(b"%x\r\n%s\r\n" % (len(SSE_EVENTS[0]), SSE_EVENTS[0]))
+            inner.wfile.flush()
+            read.wait()
+            now[0] += 1.5
+            inner.wfile.write(b"%x\r\n%s\r\n0\r\n\r\n" % (len(SSE_EVENTS[2]), SSE_EVENTS[2]))
+    return Timed
+
+
+class Bare(BaseHTTPRequestHandler):
+    """Answers 404 with no body, no request id and no rate-limit header."""
+
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        self.send_response(404)
+        self.send_header("content-length", "0")
+        self.end_headers()
 
 
 class ClosingUpstream(BaseHTTPRequestHandler):
@@ -169,7 +229,7 @@ class KeepingUpstream(BaseHTTPRequestHandler):
         self.rfile.read(int(self.headers.get("content-length") or 0))
         self.ports.append(self.client_address[1])
         if self.path == "/hold":
-            self.release.wait(10)
+            self.release.wait()
         data = b"x" * 100000 if self.path == "/big" else JSON_BODY
         self.send_response(200)
         self.send_header("content-type", "application/json")
@@ -253,7 +313,7 @@ def start_gateway(test, upstream=None, env=None, settings=None, middleware=None)
 
 def request(port, method, path, body=None, headers=None, chunked=False):
     """(response, body bytes) of one request to the gateway on `port`."""
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    conn = http.client.HTTPConnection("127.0.0.1", port)
     if chunked:
         conn.putrequest(method, path)
         for k, v in (headers or {}).items():
@@ -272,9 +332,15 @@ def request(port, method, path, body=None, headers=None, chunked=False):
     return resp, data
 
 
-def recorded(rt, table="requests", settle=0.1):
-    """Every row of `table` in the gateway's database once the rows queued within `settle` seconds are written."""
-    time.sleep(settle)
+def idle(rt):
+    """Wait until no request is in flight: a handler queues its row before it leaves the drain."""
+    jail.wait_for(lambda: rt.drain.inflight == 0)
+
+
+def recorded(rt, table="requests", wait=True):
+    """Every row of `table` in the gateway's database, `wait`ing first for the requests in flight to end."""
+    if wait:
+        idle(rt)
     if not rt.db.flush():
         raise AssertionError("the db writer did not flush within its timeout")
     return db.query(rt.db.path, "SELECT * FROM %s ORDER BY id" % table)
@@ -282,6 +348,7 @@ def recorded(rt, table="requests", settle=0.1):
 
 def db_bytes(rt):
     """Every byte of the gateway's database files once its queue is written: the file, its WAL and its index."""
+    idle(rt)
     if not rt.db.flush():
         raise AssertionError("the db writer did not flush within its timeout")
     data = b""
@@ -292,14 +359,14 @@ def db_bytes(rt):
     return data
 
 
-def gpt_rows(rt, settle=0.1):
+def gpt_rows(rt, wait=True):
     """The request rows the ChatGPT route answered with the backend's usage, in order."""
-    return [r for r in recorded(rt, settle=settle) if r["route"] == "chatgpt" and r["input_tokens"] is not None]
+    return [r for r in recorded(rt, wait=wait) if r["route"] == "chatgpt" and r["input_tokens"] is not None]
 
 
-def events(rt, kind=None, settle=0.1):
+def events(rt, kind=None, wait=True):
     """The `events` rows, each with its JSON `fields` decoded, optionally only those of `kind`."""
-    rows = [dict(r, fields=json.loads(r["fields"])) for r in recorded(rt, "events", settle)]
+    rows = [dict(r, fields=json.loads(r["fields"])) for r in recorded(rt, "events", wait)]
     return [r for r in rows if kind is None or r["kind"] == kind]
 
 
@@ -365,9 +432,10 @@ class ChatGPTUpstream(BaseHTTPRequestHandler):
     refuse = []  # per WebSocket upgrade, a status answered in place of 101
     vanish = []  # per WebSocket message, True: the socket closes without an answer
     hangup = []  # per WebSocket message answered, True: the socket closes after the answer
-    stall = []  # per WebSocket message, seconds the answer waits
-    slow_upgrade = []  # per WebSocket upgrade, seconds the 101 waits; a test assigns its own list
-    idle = []  # per WebSocket upgrade, how the server treats the socket idle: dict(ping=, miss=, hard=), see websocket()
+    stall = []  # per WebSocket message, a Hold the answer stops at
+    slow_upgrade = []  # per WebSocket upgrade, a Hold the 101 stops at; a test assigns its own list
+    idle = []  # per WebSocket upgrade, how the server treats the socket idle: dict(ping=) or dict(hard=), see watch()
+    pongs = []  # one entry per pong received
     unsupported = ()  # request body parameters the backend answers with a 400 instead of the script
 
     def log_message(self, *args):
@@ -435,13 +503,13 @@ class ChatGPTUpstream(BaseHTTPRequestHandler):
             return
         accept = base64.b64encode(hashlib.sha1(headers["sec-websocket-key"].encode() + RFC6455_GUID).digest())
         if self.slow_upgrade:
-            time.sleep(self.slow_upgrade.pop(0))
+            self.slow_upgrade.pop(0).wait_here()
         self.send_response(101)
         for name, value in (("Upgrade", "websocket"), ("Connection", "Upgrade"), ("Sec-WebSocket-Accept", accept.decode())):
             self.send_header(name, value)
         self.end_headers()
         self.wfile.flush()
-        self.wlock, self.last_frame, self.last_message = threading.Lock(), time.monotonic(), time.monotonic()
+        self.wlock = threading.Lock()
         stop = threading.Event()
         policy = self.idle.pop(0) if self.idle else None
         if policy:
@@ -452,31 +520,25 @@ class ChatGPTUpstream(BaseHTTPRequestHandler):
             stop.set()
 
     def watch(self, policy, stop):
-        """An idle socket's fate. `ping`: the server pings every `ping` seconds and closes the socket once `miss` seconds
-        pass without any frame from the client. `hard`: it closes `hard` seconds after the last request message, pings
-        or no pings."""
-        sent = time.monotonic()
-        while not stop.wait(0.02):
-            now = time.monotonic()
-            if (policy.get("miss") and now - self.last_frame > policy["miss"]) or \
-                    (policy.get("hard") and now - self.last_message > policy["hard"]):
+        """An idle socket's fate. `ping`: the server pings every `ping` seconds. `hard`: it closes once the test
+        releases that Hold, pings or no pings."""
+        try:
+            if policy.get("hard"):
+                policy["hard"].release.wait()
                 return self.connection.shutdown(socket.SHUT_RDWR)
-            if policy.get("ping") and now - sent >= policy["ping"]:
-                sent = now
-                try:
-                    self.ws_send(b"", frames.PING)
-                except OSError:
-                    return
+            while not stop.wait(policy["ping"]):
+                self.ws_send(b"", frames.PING)
+        except OSError:
+            return  # the socket is gone
 
     def serve_messages(self, headers):
         while True:
             data = self.ws_receive()
             if data is None:
                 return
-            self.last_message = time.monotonic()
             self.seen.append({"method": "WS", "path": self.path, "headers": headers, "body": data})
             if self.stall:
-                time.sleep(self.stall.pop(0))
+                self.stall.pop(0).wait_here()
             if self.vanish and self.vanish.pop(0):
                 return self.connection.shutdown(socket.SHUT_RDWR)
             status, payload, *extra = self.reply(data)
@@ -513,9 +575,10 @@ class ChatGPTUpstream(BaseHTTPRequestHandler):
             key = self.rfile.read(4)
             payload = frames.mask(self.rfile.read(length), key)
             opcode = head[0] & 0x0F
-            self.last_frame = time.monotonic()
             if opcode == frames.CLOSE:
                 return None
+            if opcode == frames.PONG:
+                self.pongs.append(1)
             if opcode in (frames.PING, frames.PONG):
                 continue
             parts.append(payload)

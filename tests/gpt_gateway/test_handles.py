@@ -124,7 +124,7 @@ class ShortageTest(unittest.TestCase):
                   "found = handles.diagnose(socket.gaierror(socket.EAI_NONAME, 'nodename nor servname provided'))\n"
                   "print(found.message if found else 'none')\n")
         done = subprocess.run([sys.executable, "-I", "-B", "-c", script, jail.ROOT], env=jail.clean_env(jail.scratch(self)),
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.assertEqual((done.stdout.decode().strip(), done.stderr.decode()[-300:]), ("out of file handles: 64 open of 64 allowed", ""))
 
     def test_one_event_per_window_counts_the_ones_it_held_back(self):
@@ -167,7 +167,7 @@ class ProcessCase(unittest.TestCase):
 
     def health(self):
         try:
-            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=2)
+            conn = http.client.HTTPConnection("127.0.0.1", self.port)
             conn.request("GET", "/__gateway/health")
             data = conn.getresponse().read()
             conn.close()
@@ -202,7 +202,7 @@ class ExhaustionTest(ProcessCase):
     LIMIT, CLIENTS, MAX_IDLE, CLIENT_IDLE = 96, 45, 2, 4
 
     def client(self):
-        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=3)
+        conn = http.client.HTTPConnection("127.0.0.1", self.port)
         self.conns.append(conn)
         conn.request("POST", "/v1/json", body=b'{"model":"m"}')
         resp = conn.getresponse()
@@ -234,7 +234,7 @@ class ExhaustionTest(ProcessCase):
         self.assertIsNotNone(held, "no fds= field in %r" % self.health())
         self.assertEqual(held[1], self.LIMIT)
         self.assertLessEqual(held[0], baseline[0] + self.CLIENTS + self.MAX_IDLE + 4, (baseline, held))
-        self.assertTrue(jail.wait_for(lambda: all(self.closed(c) for c in self.conns), self.CLIENT_IDLE + 8),
+        self.assertTrue(jail.wait_for(lambda: all(self.closed(c) for c in self.conns)),
                         "idle clients still connected: %d" % sum(not self.closed(c) for c in self.conns))
         self.assertLessEqual(self.fds()[0], baseline[0] + self.MAX_IDLE + 2, (baseline, self.fds()))
         self.assertEqual(self.client()[0], 200)

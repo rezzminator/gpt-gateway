@@ -61,8 +61,8 @@ wc -l $(src) /dev/null | awk '$2!="total" && $2!="/dev/null" && $1>400 {print $2
 wc -l $(tests_py) /dev/null | awk '$2!="total" && $2!="/dev/null" && $1>600 {print $2" "$1}' > "$T/tsize"; ratchet_counts size-test ceiling-test "$T/tsize" 5
 awk -F/ '{p=""; for(i=1;i<NF;i++){p=p (i>1?"/":"") $i; print p}}' "$T/all" | sort -u | grep -iE '(^|/)([^/]*util[^/]*|helpers|common|misc|shared)$' > "$T/neg"; ratchet negation-dirs negation-dirs "$T/neg"
 src | while read -r f; do case $f in
-  *.py) head -n 1 "$f" | grep -qE '^[rR]?"""' || echo "$f" ;;
-  *.sh) sed -n 2p "$f" | grep -qE '^# [^ ]' || echo "$f" ;;
+  *.py) grep -qE '^[rR]?"""' < <(head -n 1 "$f") || echo "$f" ;;
+  *.sh) grep -qE '^# [^ ]' < <(sed -n 2p "$f") || echo "$f" ;;
 esac; done > "$T/purpose"; ratchet module-purpose no-purpose "$T/purpose"
 src | grep -vE '(^|/)__init__\.py$' | while read -r f; do h=$(test_home "$f"); [ -e "$h" ] || echo "$f"; done > "$T/mirror"; ratchet test-mirror untested-sources "$T/mirror"
 if gin "$T/raw" tests_py -nE '\btempfile\b|mkdtemp|mkstemp|TemporaryDirectory|NamedTemporaryFile'; then

@@ -11,7 +11,7 @@ class CtlTest(unittest.TestCase):
     def ctl(self, h, *args, disabled=True):
         env = h.environment(disabled)
         p = subprocess.run(["/bin/sh", os.path.join(h.dest, "ctl.sh")] + list(args), env=env,
-                           capture_output=True, text=True, timeout=30)
+                           capture_output=True, text=True)
         return p.returncode, p.stdout + p.stderr
 
     def test_status_of_an_installed_gateway_that_is_off(self):

@@ -1,7 +1,7 @@
 """Tests for gpt_gateway/usage.py: usage and error codes read off SSE and JSON bodies at any chunking."""
 import json
-import time
 import unittest
+from unittest import mock
 
 from gpt_gateway import usage
 
@@ -68,6 +68,25 @@ def metered(content_type, body, step):
     return meter, meter.fields()
 
 
+class Counting(bytearray):
+    """The meter's buffer, adding up the bytes it copies out and searches: the work that grows with the square of the
+    event count when each event rescans or recopies what follows it."""
+
+    work = 0
+
+    def __getitem__(self, key):
+        got = super().__getitem__(key)
+        if isinstance(key, slice):
+            Counting.work += len(got)
+            return Counting(got)
+        return got
+
+    def find(self, sub, start=0):
+        at = super().find(sub, start)
+        Counting.work += (len(self) if at < 0 else at) - start
+        return at
+
+
 class MeterTest(unittest.TestCase):
     def test_cases_at_every_chunking(self):
         for name, content_type, body, fields, unread in CASES:
@@ -104,9 +123,11 @@ class MeterTest(unittest.TestCase):
 
     def test_a_chunk_of_many_small_events_is_split_in_linear_time(self):
         body = sse(START, *[TEXT] * 20000, DELTA_FULL)  # about 2.6 MB: one burst of deltas in one read
-        began = time.monotonic()
-        meter, got = metered("text/event-stream", body, len(body))
-        self.assertLess(time.monotonic() - began, 2.0)
+        Counting.work = 0
+        with mock.patch.object(usage, "bytearray", Counting, create=True):
+            meter, got = metered("text/event-stream", body, len(body))
+        self.assertGreater(Counting.work, len(body), "the meter's buffer was not the counting one")
+        self.assertLess(Counting.work, 4 * len(body))  # each byte copied out or searched a bounded number of times
         self.assertEqual(got["output_tokens"], 437)
 
     def test_a_json_body_past_its_limit_is_not_read(self):

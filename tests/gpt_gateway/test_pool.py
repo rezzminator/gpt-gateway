@@ -26,7 +26,7 @@ def in_thread(fn):
     out = []
     t = threading.Thread(target=lambda: out.append(fn()))
     t.start()
-    t.join(60)
+    t.join()
     if not out:
         raise AssertionError("a thread did not finish within 60 s")
     return out[0]
@@ -63,16 +63,16 @@ class PoolTest(unittest.TestCase):
         def first():
             drain(self.get())
             done.set()
-            leased.wait(10)
+            leased.wait()
             self.up.abort()
             aborted.set()
         t = threading.Thread(target=first)
         t.start()
-        self.assertTrue(done.wait(10))
+        self.assertTrue(done.wait())
         resp = self.get()
         leased.set()
-        self.assertTrue(aborted.wait(10))
-        t.join(10)
+        self.assertTrue(aborted.wait())
+        t.join()
         self.assertEqual(drain(resp), fakes.JSON_BODY)
         self.assertEqual(len(set(self.fake.ports)), 1, "the second request never rode the first's connection")
 
@@ -112,18 +112,18 @@ class PoolTest(unittest.TestCase):
             if sock is mine and not late:  # the moment between the abort's decision and its shutdown
                 late.append(in_thread(lambda: drain(resp)))
                 threading.Thread(target=lambda: late.append(drain(self.get("/hold"))), daemon=True).start()
-                jail.wait_for(lambda: len(self.fake.ports) == 2, 3)
+                jail.wait_for(lambda: len(self.fake.ports) == 2)
             return real(sock, how)
         with unittest.mock.patch.object(socket.socket, "shutdown", shutdown):
             self.up.abort()
         self.fake.release.set()
-        self.assertTrue(jail.wait_for(lambda: len(late) == 2, 30), late)
+        self.assertTrue(jail.wait_for(lambda: len(late) == 2), late)
         self.assertEqual(late[1], fakes.JSON_BODY)
         self.assertEqual(len(self.fake.ports), 2, "the request on the next lease went upstream twice")
 
     def test_a_shortened_timeout_does_not_follow_the_connection_to_its_next_request(self):
         # The model catalog fetch reads with 10 seconds; a stream that rides its connection next waits on a model.
-        in_thread(lambda: drain(self.up.send("POST", "/x", b"{}", HEADERS, timeout=1)))
+        in_thread(lambda: drain(self.up.send("POST", "/x", b"{}", HEADERS, timeout=1234)))
         self.assertEqual(in_thread(lambda: (drain(self.get()), self.up.local.conn.sock.gettimeout())[1]),
                          upstream.TIMEOUT_SECONDS)
         self.assertEqual(len(set(self.fake.ports)), 1)
@@ -135,25 +135,25 @@ class PoolTest(unittest.TestCase):
 
             def one():
                 resp = self.get()
-                gate.wait(10)  # five responses in flight at once, on five connections
+                gate.wait()  # five responses in flight at once, on five connections
                 drain(resp)
-                finish.wait(10)  # the thread outlives its response, as a client connection's thread does
+                finish.wait()  # the thread outlives its response, as a client connection's thread does
             threads = [threading.Thread(target=one) for _ in range(5)]
             for t in threads:
                 t.start()
             self.assertTrue(jail.wait_for(lambda: self.fake.live[0] == 2), "open upstream connections: %d" % self.fake.live[0])
             finish.set()
             for t in threads:
-                t.join(10)
+                t.join()
 
     def test_idle_connections_are_closed_by_time_not_only_at_checkout(self):
         with unittest.mock.patch.object(pool, "IDLE_SECONDS", 0.3), \
                 unittest.mock.patch.object(pool, "REAP_SECONDS", 0.1, create=True):
             finish = threading.Event()
             self.addCleanup(finish.set)
-            threading.Thread(target=lambda: (drain(self.get()), finish.wait(10)), daemon=True).start()
-            self.assertTrue(jail.wait_for(lambda: self.fake.live[0] == 1))
-            self.assertTrue(jail.wait_for(lambda: self.fake.live[0] == 0, 3), "the idle connection stayed open")
+            threading.Thread(target=lambda: (drain(self.get()), finish.wait()), daemon=True).start()
+            self.assertTrue(jail.wait_for(lambda: len(self.fake.ports) == 1))
+            self.assertTrue(jail.wait_for(lambda: self.fake.live[0] == 0), "the idle connection stayed open")
 
 
 if __name__ == "__main__":

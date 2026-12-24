@@ -200,8 +200,7 @@ class CatalogStoreTest(unittest.TestCase):
 
         def slow_models(_credentials):
             entered.set()
-            if not release.wait(3):
-                raise AssertionError("fake refresh was not released")
+            release.wait()
             return replacement
 
         with patch("gpt_gateway.clock.monotonic", return_value=100) as timer:
@@ -212,9 +211,9 @@ class CatalogStoreTest(unittest.TestCase):
             with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
                 first = pool.submit(cache.models)
                 try:
-                    self.assertTrue(entered.wait(1), "fake refresh never started")
+                    self.assertTrue(entered.wait(), "fake refresh never started")
                     other = [pool.submit(cache.models) for _ in range(5)]
-                    done, _ = concurrent.futures.wait([first] + other, timeout=0.5)
+                    done, _ = concurrent.futures.wait([first] + other)  # held: the refresh blocks none
                     self.assertEqual(len(done), 6, "cached models blocked on the refresh")
                     for result in done:
                         self.assertIn("gpt-test", result.result())

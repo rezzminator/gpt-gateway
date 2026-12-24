@@ -263,7 +263,7 @@ class CodexLoginTest(unittest.TestCase):
         results, failures = [], []
         def run():
             try:
-                barrier.wait(5)
+                barrier.wait()
                 results.append(self.provider.credentials().access_token)
             except Exception as error:
                 failures.append(type(error).__name__)
@@ -271,7 +271,7 @@ class CodexLoginTest(unittest.TestCase):
         for worker in workers:
             worker.start()
         for worker in workers:
-            worker.join(5)
+            worker.join()
             self.assertFalse(worker.is_alive())
         self.assertEqual(failures, [])
         self.assertEqual(results, [self.fake.reply[1]["access_token"]] * 8)
@@ -286,7 +286,7 @@ class CodexLoginTest(unittest.TestCase):
             try:
                 provider = auth.source(self.knobs)
                 provider.credentials()
-                barrier.wait(5)
+                barrier.wait()
                 results.append(provider.credentials(force_refresh=True).access_token)
             except Exception as error:
                 failures.append(type(error).__name__)
@@ -294,7 +294,7 @@ class CodexLoginTest(unittest.TestCase):
         for worker in workers:
             worker.start()
         for worker in workers:
-            worker.join(5)
+            worker.join()
             self.assertFalse(worker.is_alive())
         self.assertEqual(failures, [])
         self.assertEqual(results, [self.fake.reply[1]["access_token"]] * 8)

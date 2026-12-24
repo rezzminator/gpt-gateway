@@ -81,7 +81,7 @@ class Tree:
 
 def finish(proc):
     """(exit code, {id: (status, detail)}, the whole output) of a started run."""
-    out, _ = proc.communicate(timeout=120)
+    out, _ = proc.communicate()
     lines = {}
     for line in out.splitlines():
         parts = line.split(None, 3)

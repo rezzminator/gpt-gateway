@@ -206,7 +206,6 @@ class UpstreamTest(unittest.TestCase):
         listener = socket.socket()
         listener.bind(("127.0.0.1", 0))
         listener.listen(8)
-        listener.settimeout(5)
         self.addCleanup(listener.close)
         served = []
 

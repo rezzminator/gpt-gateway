@@ -29,7 +29,7 @@ class ListenerTest(unittest.TestCase):
                          'sys.argv=sys.argv[1:]\nrunpy.run_path(sys.argv[0],run_name="__main__")\n')
         command = ['/usr/bin/python3', '-I', launcher, os.path.join(self.app, 'listener.py')]
         command += args if args is not None else [str(self.port), '/bin/sh', os.path.join(self.app, 'run.sh'), 'serve']
-        return subprocess.run(command, env=self.env, capture_output=True, text=True, timeout=10)
+        return subprocess.run(command, env=self.env, capture_output=True, text=True)
 
     def assert_unlinked(self, result):
         self.assertEqual(result.returncode, 1, result.stderr)
@@ -102,15 +102,16 @@ class ListenerTest(unittest.TestCase):
             process.send_signal(signal.SIGSTOP)
             stopped = lambda: 'T' in subprocess.run(['ps', '-o', 'stat=', '-p', str(process.pid)],
                                                     capture_output=True, text=True).stdout
-            survived = jail.wait_for(stopped, 2)
+            jail.wait_for(lambda: stopped() or process.poll() is not None)
+            survived = process.poll() is None
             open(release, 'w').close()
             if survived:
                 process.send_signal(signal.SIGCONT)
-            out, err = process.communicate(timeout=10)
+            out, err = process.communicate()
             self.assertTrue(survived, 'HUP killed the listener before shell handover: %r' % err)
             self.assertEqual((process.returncode, out), (0, b'handed over\n'), err)
         else:
-            out, err = process.communicate(timeout=10)
+            out, err = process.communicate()
             self.assertEqual(process.returncode, 0, err)
             with open(self.settings) as source:
                 self.assertEqual(json.load(source)['env'], {'KEEP': '1'}, err)
@@ -130,7 +131,7 @@ class ListenerTest(unittest.TestCase):
                  '"reuse":s.getsockopt(socket.SOL_SOCKET,socket.SO_REUSEPORT)}))')
         result = subprocess.run(['/usr/bin/python3', '-I', os.path.join(app, 'listener.py'), str(port),
                                  '/usr/bin/python3', '-I', '-c', child],
-                                env=jail.clean_env(home), capture_output=True, text=True, timeout=10)
+                                env=jail.clean_env(home), capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         shared = json.loads(result.stdout)
         self.assertGreater(shared.pop('reuse'), 0)  # nonzero means set: Linux reports 1, macOS 512

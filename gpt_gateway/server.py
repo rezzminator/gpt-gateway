@@ -13,7 +13,7 @@ import sys
 import threading
 from http.server import ThreadingHTTPServer
 
-from . import clock, handles
+from . import clock, db, handles
 from .log import record
 from .proxy import Handler
 
@@ -201,6 +201,6 @@ def serve(runtime, server):
     if runtime.chatgpt is not None:
         runtime.chatgpt.client.close()
     runtime.db.event("stop", left=left, drain_seconds=runtime.env.drain_seconds)
-    if not runtime.db.close(5.0):
-        runtime.log.record("error", "writer-unfinished-rows-lost", "stop: the database writer did not finish within 5s; the rows still queued are lost", "gpt_gateway/server.py#serve")
+    if not runtime.db.close():
+        runtime.log.record("error", "writer-unfinished-rows-lost", "stop: the database writer did not finish within %gs; the rows still queued are lost" % db.WAIT_SECONDS, "gpt_gateway/server.py#serve")
     return 0

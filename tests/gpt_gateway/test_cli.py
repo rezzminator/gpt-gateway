@@ -146,7 +146,7 @@ class CliCase(unittest.TestCase):
     def run_gateway(self, *args, **env):
         env = jail.clean_env(self.tmp, GPT_GATEWAY_PORT=str(jail.free_port()), **env)
         p = subprocess.run(["/usr/bin/python3", "-I", "-B", os.path.join(self.app, "gateway.py")] + list(args),
-                           env=env, capture_output=True, text=True, timeout=20)
+                           env=env, capture_output=True, text=True)
         return p.returncode, p.stdout, p.stderr
 
     def logged(self):

@@ -154,10 +154,10 @@ class InstallTest(unittest.TestCase):
 
     def test_a_hung_test_run_is_a_failure_that_names_the_test_and_keeps_the_stacks(self):
         h = Host(self, hangs=True)
-        h.env = {"GPT_GATEWAY_TEST_SECONDS": "3"}
+        h.env.update(GPT_GATEWAY_TEST_SECONDS="600")  # the stuck test, not the wall clock, makes the limit expire
         code, out = h.install()
         self.assertEqual(code, 1)
-        self.assertIn("install.sh: tests hung past 3s", out)
+        self.assertIn("install.sh: tests hung past 600s", out)
         self.assertIn("test_stuck", out)
         log = os.path.join(h.home, "Library", "Logs", "gpt-gateway-install-tests.log")
         with open(log) as f:

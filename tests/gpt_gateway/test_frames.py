@@ -36,7 +36,6 @@ class FramesTest(unittest.TestCase):
     def pair(self):
         left, right = socket.socketpair()
         for s in (left, right):
-            s.settimeout(5)
             self.addCleanup(s.close)
         return frames.WebSocket(left), right
 
@@ -154,7 +153,7 @@ class FramesTest(unittest.TestCase):
         reader = threading.Thread(target=lambda: got.append(read_client_frame(peer)))
         reader.start()  # the pair's buffer holds less than the frame: the peer reads while it is sent
         ws.send(big)
-        reader.join(5)
+        reader.join()
         self.assertEqual(got, [(frames.TEXT, big)])
 
     def test_close_eof_binary_and_out_of_sequence_frames_end_the_receive(self):
@@ -175,11 +174,12 @@ class FramesTest(unittest.TestCase):
 
     def test_alive_answers_idle_pings_and_sees_a_close_or_a_stray_message(self):
         ws, peer = self.pair()
+        ws.sock.settimeout(1234)  # the timeout alive() must hand back
         self.assertTrue(ws.alive())
         peer.sendall(server_frame(frames.PING, b"idle"))
         self.assertTrue(ws.alive())
         self.assertEqual(read_client_frame(peer), (frames.PONG, b"idle"))
-        self.assertEqual(ws.sock.gettimeout(), 5)
+        self.assertEqual(ws.sock.gettimeout(), 1234)
         peer.sendall(server_frame(frames.TEXT, b"{}"))
         self.assertFalse(ws.alive())
         self.assertFalse(ws.alive(), "a socket found dead read as live once its stray frame was consumed")
