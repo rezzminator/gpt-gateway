@@ -29,7 +29,7 @@ class ListenerTest(unittest.TestCase):
                          'sys.argv=sys.argv[1:]\nrunpy.run_path(sys.argv[0],run_name="__main__")\n')
         command = ['/usr/bin/python3', '-I', launcher, os.path.join(self.app, 'listener.py')]
         command += args if args is not None else [str(self.port), '/bin/sh', os.path.join(self.app, 'run.sh'), 'serve']
-        return subprocess.run(command, env=self.env, capture_output=True, text=True)
+        return jail.run(command, env=self.env)
 
     def assert_unlinked(self, result):
         self.assertEqual(result.returncode, 1, result.stderr)
@@ -88,6 +88,7 @@ class ListenerTest(unittest.TestCase):
             signal.signal(signal.SIGHUP, signal.SIG_DFL)
         process = subprocess.Popen(command, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                    start_new_session=True, preexec_fn=restore)
+        jail.watch(-process.pid)
         def reap():
             if process.poll() is None:
                 os.killpg(process.pid, signal.SIGKILL)

@@ -10,9 +10,12 @@ import os
 import re
 import resource
 import shutil
+import signal
 import socket
+import subprocess
 import tempfile
 import textwrap
+import threading
 import time
 from unittest import mock
 
@@ -21,6 +24,29 @@ from gpt_gateway import clock
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PREFIX = "gpt-gateway-test-"
 UNPRIVILEGED = 65534  # nobody, the id a root run demotes a permission test to
+WATCH = os.path.join(ROOT, "tests", "watch.py")
+
+
+def watch(target):
+    """End the helper `target` (a pid, or a process group as -pgid) once this test process is gone, however it died."""
+    watcher = subprocess.Popen(["/usr/bin/python3", "-I", "-B", WATCH, str(os.getpid()), str(target)], stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    threading.Thread(target=watcher.wait, daemon=True).start()  # reaped when it ends, whatever order the cleanups run in
+
+
+def run(argv, **kwargs):
+    """`subprocess.run` with captured text, for a script that starts processes of its own: what its process group
+    holds ends with this test process however that died, and at once when the call is cut short."""
+    process = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True, **kwargs)
+    try:
+        watch(-process.pid)
+        out, err = process.communicate()
+    except BaseException:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(process.pid, signal.SIGKILL)
+        process.wait()
+        raise
+    return subprocess.CompletedProcess(argv, process.returncode, out, err)
 
 
 def scratch(test):

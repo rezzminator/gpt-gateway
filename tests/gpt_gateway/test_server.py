@@ -74,6 +74,7 @@ class DrainTest(unittest.TestCase):
                              GPT_GATEWAY_DRAIN_SECONDS=drain)
         p = subprocess.Popen(["/usr/bin/python3", "-I", "-B", os.path.join(self.app, "gateway.py")], env=env)
         self.procs.append(p)
+        jail.watch(p.pid)
         return p
 
     def health_pid(self):

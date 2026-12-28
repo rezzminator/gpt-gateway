@@ -162,6 +162,7 @@ class ProcessCase(unittest.TestCase):
     def spawn(self, argv, **kw):
         p = subprocess.Popen(argv, env=self.env(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **kw)
         self.procs.append(p)
+        jail.watch(p.pid)
         self.assertTrue(jail.wait_for(lambda: self.health() is not None), "the gateway never answered")
         return p
 

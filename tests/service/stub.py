@@ -93,6 +93,8 @@ elif command == 'start':
             process = subprocess.Popen(command_line, env=environment,
                                        stdout=subprocess.DEVNULL, stderr=errors, start_new_session=True,
                                        preexec_fn=hup_default)
+        subprocess.Popen([sys.executable, '-I', '-B', os.environ['TEST_WATCH'], os.environ['TEST_RUNNER_PID'], str(-process.pid)],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         state['pid'] = process.pid
 elif command == 'stop':
     pid = state.get('pid')
@@ -213,7 +215,7 @@ class Host:
         return jail.clean_env(self.home, PATH=self.path, LAUNCHCTL_STUB_LOG=self.calls,
                               LAUNCHCTL_STUB_DISABLED='local.gpt-gateway' if disabled else '',
                               SYSTEMCTL_STUB_LOG=self.systemctl_log, SYSTEMCTL_STUB_STATE=self.systemctl_state,
-                              GPT_GATEWAY_RETRY_SECONDS='0', **self.env)
+                              GPT_GATEWAY_RETRY_SECONDS='0', TEST_WATCH=jail.WATCH, TEST_RUNNER_PID=str(os.getpid()), **self.env)
 
     def write_claude(self, data):
         with open(self.claude, "w") as f:
@@ -225,8 +227,7 @@ class Host:
 
     def run(self, script, *args, disabled=True):
         env = self.environment(disabled)
-        p = subprocess.run(["/bin/sh", os.path.join(self.src, "service", script)] + list(args), env=env,
-                           capture_output=True, text=True)
+        p = jail.run(["/bin/sh", os.path.join(self.src, "service", script)] + list(args), env=env)
         return p.returncode, p.stdout + p.stderr
 
     def install(self, *args):
@@ -243,8 +244,7 @@ class Host:
                               capture_output=True, text=True).stdout.strip()
 
     def ctl(self, verb):
-        result = subprocess.run(['/bin/sh', os.path.join(self.dest, 'ctl.sh'), verb], env=self.environment(),
-                                capture_output=True, text=True)
+        result = jail.run(['/bin/sh', os.path.join(self.dest, 'ctl.sh'), verb], env=self.environment())
         return result.returncode, result.stdout + result.stderr
 
     def systemctl_calls(self):
