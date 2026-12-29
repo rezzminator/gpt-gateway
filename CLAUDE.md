@@ -14,7 +14,7 @@ On the Anthropic route the core forwards every request byte for byte and relays 
 - capture: one folder per exchange, off by default · `gpt_gateway/capture.py`
 - database: `~/.local/state/gpt-gateway/gateway.db` (`GPT_GATEWAY_DB`), tables `requests` and `events`, views `cache_misses` and `daily`, retention `db_retention_days`; never a request or response body · `gpt_gateway/db.py`, `README.md` § Database
 - service: the portable supervisor and platform-dispatching `ctl.sh`, `install.sh`, `uninstall.sh`; flat install under `~/.local/share/gpt-gateway/`, package subdirectories preserved; macOS label `local.gpt-gateway`, Linux user unit `gpt-gateway.service` · `service/`
-- gates: `scripts/checks.sh` (every countable law, one `CHECK` line each), `scripts/gate.sh` (the only definition of ready), committed baselines · `scripts/baselines/`
+- gates: `scripts/checks.sh` (every countable law, one `CHECK` line each), `scripts/gate.sh` (the full check), committed baselines · `scripts/baselines/`
 - test jail: scratch directories, ports, environments and scratch Git fixtures · `tests/jail.py`; fake upstreams and recording middleware · `tests/fakes.py`; stub launchctl, systemctl and macOS tools · `tests/service/stub.py`
 
 # Runtime
