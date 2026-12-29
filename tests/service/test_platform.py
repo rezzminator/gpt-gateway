@@ -35,9 +35,7 @@ class PlatformTest(unittest.TestCase):
             host.env['SYSTEMCTL_STUB_FAIL'] = 'start'
         with open(os.path.join(jail.ROOT, 'docs', 'operations', 'linux-service.md')) as source:
             blocks = re.findall(r'```sh\n(.*?)\n```', source.read(), re.S)
-        result = subprocess.run(['/bin/sh', '-c', blocks[-1]], cwd=host.src,
-                                env=dict(host.environment(), gateway_backup=backup),
-                                capture_output=True, text=True)
+        result = jail.run(['/bin/sh', '-c', blocks[-1]], cwd=host.src, env=dict(host.environment(), gateway_backup=backup))
         return host, result
 
     def test_runbook_rollback_keeps_later_shared_settings_edits(self):

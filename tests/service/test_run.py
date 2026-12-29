@@ -97,6 +97,7 @@ class RunTest(unittest.TestCase):
         self.proc = subprocess.Popen(["/bin/sh", os.path.join(self.app, "run.sh"), "serve"], env=env,
                                      stdout=subprocess.DEVNULL, stderr=self.errors, start_new_session=True,
                                      preexec_fn=restore_hangup)
+        jail.watch(-self.proc.pid)
 
     def stderr(self):
         """What run.sh and its gateways have written to stderr so far."""
