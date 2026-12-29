@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.5.3] - 2026-12-29
+
+### Fixed
+
+- A test run whose runner is killed leaves no process behind.
+
 ## [0.5.2] - 2026-12-24
 
 ### Changed
