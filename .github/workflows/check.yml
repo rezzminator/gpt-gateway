@@ -1,0 +1,53 @@
+name: check
+
+# ci.yml's `check` job on demand, on any branch, between releases: `make check`
+# on Linux and macOS in parallel, started by hand with
+# `gh workflow run check.yml --ref {branch}`. It gates nothing; ci.yml on the
+# pull request into main stays the one release check. Keep its `check` job
+# equal to ci.yml's.
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: check (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # The ShellCheck release asset and its sha256 per runner; the version
+        # is scripts/gate.sh's SHELLCHECK_VERSION, the one pin both legs read.
+        include:
+          - os: ubuntu-latest
+            shellcheck_asset: linux.x86_64
+            shellcheck_sha256: 28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754
+          - os: macos-15
+            shellcheck_asset: darwin.aarch64
+            shellcheck_sha256: 4ea9ce683eb2a3350fb87940161b0c2c15e5d98dff3f410860401c9c9664c11a
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install pinned ShellCheck
+        shell: bash
+        env:
+          ASSET: ${{ matrix.shellcheck_asset }}
+          SHA256: ${{ matrix.shellcheck_sha256 }}
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^SHELLCHECK_VERSION=//p' scripts/gate.sh)"
+          [ -n "$version" ] || { echo "::error::scripts/gate.sh sets no SHELLCHECK_VERSION"; exit 1; }
+          cd "$RUNNER_TEMP"
+          curl --fail --location --retry 3 --output shellcheck.tar.xz \
+            "https://github.com/koalaman/shellcheck/releases/download/v$version/shellcheck-v$version.$ASSET.tar.xz"
+          echo "$SHA256  shellcheck.tar.xz" | shasum -a 256 --check
+          tar -xf shellcheck.tar.xz
+          echo "$RUNNER_TEMP/shellcheck-v$version" >> "$GITHUB_PATH"
+      - name: Run repository gate
+        run: make check
