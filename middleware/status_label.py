@@ -8,7 +8,7 @@ prompt only turns the answer off. The answer's row says `answered_by` `status-la
 
 Shipped with gpt-gateway; a fresh install lists it in settings.json as `{"module": "status_label"}`. Its setting
 `answer` is `always` (every fork is answered, the default) or `marked` (only a fork whose request carries the header
-`x-cache-live-control-summaries: block`, which the cache-live-control plugin's `/cache summaries off` sets). Its
+`x-cache-live-control-summaries: block`, which `/cache summaries off` sets). Its
 setting `subcommand_tools` names more tools whose label carries their subcommand (default none).
 """
 import json
