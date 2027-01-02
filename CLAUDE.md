@@ -51,7 +51,6 @@ On the Anthropic route the core forwards every request byte for byte and relays 
 
 ## Git
 
-- Git goes through gitter, per the parent directory's `CLAUDE.md`; this repository is checked out inside that directory.
 - `develop` is protected by the ruleset `develop keeps its history`: never force-push or delete it.
 - `main` is protected by `main is release-only`: it moves only by merging the `develop` -> `main` pull request with a merge commit, after `ci` passes; never a direct push, never an admin override.
 - Every pull request merged into `main` publishes: `VERSION` moves past main's (main's `VERSION`, else its latest `v*` tag), and a pre-release version (`-dev.N`) is bumped to the real release version `X.Y.Z` in that pull request; the version's `CHANGELOG.md` section is the release notes.
